@@ -37,7 +37,7 @@ sbatch <<EOF
 #SBATCH --gres=gpu:1
 #SBATCH --mem=64G
 #SBATCH --time=${SBATCH_TIME}
-#SBATCH --partition=gpu_h100,gpu_a100_il
+#SBATCH --partition=gpu_h100,gpu_a100_il,gpu_h100_vip1
 
 module load devel/miniforge
 eval "\$(conda shell.bash hook)"

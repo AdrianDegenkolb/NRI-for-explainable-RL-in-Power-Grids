@@ -163,7 +163,7 @@ sbatch << EOF
 #SBATCH --gres=gpu:4
 #SBATCH --time=3:00:00
 #SBATCH --mem=245G
-#SBATCH --partition=gpu_h100,gpu_a100_il,gpu_mi300
+#SBATCH --partition=gpu_h100,gpu_a100_il,gpu_mi300,gpu_h100_vip1
 
 export RAY_gcs_rpc_server_reconnect_timeout_s=300
 module load devel/miniforge

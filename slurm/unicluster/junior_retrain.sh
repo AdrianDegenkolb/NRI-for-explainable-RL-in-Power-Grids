@@ -18,7 +18,7 @@
 #   Junior Continued: junior2_hard junior2_soft_t0.005 junior2_soft_t0.01 junior2_soft_t0.02
 #
 # Environment:
-#   SBATCH_PARTITION   Partition(s) (default gpu_h100,gpu_a100_il).
+#   SBATCH_PARTITION   Partition(s) (default gpu_h100,gpu_a100_il,gpu_h100_vip1).
 #   SBATCH_TIME        Walltime (default 02:00:00).
 #   OVERRIDES          Extra Hydra overrides of the best trial's config, e.g. for an ablation
 #                      (default none). Use with OUT_SUFFIX so the plain retrained run is kept.
@@ -37,7 +37,7 @@ STUDIES=("$@")
 if [[ ${#STUDIES[@]} -eq 0 ]]; then
     STUDIES=(junior_hard junior_soft_t0.005 junior_soft_t0.01 junior_soft_t0.02)
 fi
-SBATCH_PARTITION="${SBATCH_PARTITION:-gpu_h100,gpu_a100_il}"
+SBATCH_PARTITION="${SBATCH_PARTITION:-gpu_h100,gpu_a100_il,gpu_h100_vip1}"
 SBATCH_TIME="${SBATCH_TIME:-02:00:00}"
 OUT_ROOT="results/junior/junior_training"
 OVERRIDES="${OVERRIDES:-}"
