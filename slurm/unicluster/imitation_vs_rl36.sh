@@ -37,6 +37,8 @@
 #   TOP_KS            K of the top-k rollouts (default "1 5 20 50")
 #   TUTOR_K           Actions incl. do-nothing; top-k over all of them = the Tutor (default 209)
 #   N_EVAL_TASKS      Rollout array tasks per agent, split and mode (default 8)
+#   SKIP_REFERENCES=1 Skip the junior, do-nothing and Tutor rollouts, e.g. when resubmitting RL runs into an
+#                     experiment whose references are done
 #   DRY_RUN=1         Print the sbatch scripts instead of submitting
 #
 # Example:
@@ -136,12 +138,25 @@ rollouts() {
     echo "${ids[*]}"
 }
 
-echo "junior: rollouts $(rollouts junior "")"
-for split in "${EVAL_SPLITS[@]}"; do
-    DN=$(rollout_array "${OUT_DIR}/eval/junior" do_nothing "${split}" "" --do-nothing --out-dir "${OUT_DIR}/eval/do_nothing/rollout")
-    TUTOR=$(rollout_array "${OUT_DIR}/eval/junior" tutor "${split}" "" --top-k "${TUTOR_K}" --out-dir "${OUT_DIR}/eval/tutor/rollout")
-    echo "references (${split}): do-nothing ${DN}, tutor ${TUTOR}"
+# Compose every variant's Hydra config on the login node: a bad override (e.g. `+key` for a key the config
+# already has) would otherwise only fail once the RL jobs start, days later. bash -c parses the quotes in
+# ARCH_OVERRIDES as the job scripts below do.
+for variant in senior_warmup senior_nowarmup baseline; do
+    if ! PYTHONPATH="$(pwd)/src" bash -c "python experiments/train.py ${COMMON_OVERRIDES} ${VARIANT_OVERRIDES[${variant}]} \
+            experiment.seed=0 experiment.name=senior/${EXPERIMENT}/config_check --cfg job" > /dev/null; then
+        echo "Hydra rejects the overrides of ${variant} — nothing submitted." >&2
+        exit 1
+    fi
 done
+
+if [[ -z "${SKIP_REFERENCES:-}" ]]; then
+    echo "junior: rollouts $(rollouts junior "")"
+    for split in "${EVAL_SPLITS[@]}"; do
+        DN=$(rollout_array "${OUT_DIR}/eval/junior" do_nothing "${split}" "" --do-nothing --out-dir "${OUT_DIR}/eval/do_nothing/rollout")
+        TUTOR=$(rollout_array "${OUT_DIR}/eval/junior" tutor "${split}" "" --top-k "${TUTOR_K}" --out-dir "${OUT_DIR}/eval/tutor/rollout")
+        echo "references (${split}): do-nothing ${DN}, tutor ${TUTOR}"
+    done
+fi
 
 for seed in "${SEEDS[@]}"; do
     for variant in senior_warmup senior_nowarmup baseline; do
