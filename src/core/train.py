@@ -312,7 +312,8 @@ def run_training(rllib_cfg: dict[str, Any], cfg: DictConfig) -> ResultGrid:
                 for checkpoint, metrics in result.best_checkpoints
             }
             with open(os.path.join(result.path, "checkpoint_results.json"), "w") as f:
-                json.dump(checkpoints_to_json, f)
+                # Custom metrics can be numpy scalars, which json can't serialize.
+                json.dump(checkpoints_to_json, f, default=lambda v: v.item() if hasattr(v, "item") else str(v))
             try:
                 eval_metrics = result.metrics.get('evaluation', {}).get('custom_metrics', {})
                 if eval_metrics:
