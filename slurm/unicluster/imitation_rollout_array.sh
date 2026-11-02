@@ -37,8 +37,8 @@ mkdir -p "$LOG_DIR"
 
 SCRIPT=$(cat <<EOF
 #!/bin/bash -l
-# --export=NONE: see imitation_tutor_array.sh.
-#SBATCH --export=NONE
+# --export=NIL: see imitation_tutor_array.sh.
+#SBATCH --export=NIL
 #SBATCH --job-name=rollout_${AGENT}
 #SBATCH --output=${LOG_DIR}/${AGENT}_${ENV_SPLIT}_%a.%A.log
 #SBATCH --error=${LOG_DIR}/${AGENT}_${ENV_SPLIT}_%a.%A.err

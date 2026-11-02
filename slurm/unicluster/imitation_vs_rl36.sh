@@ -164,7 +164,7 @@ for seed in "${SEEDS[@]}"; do
 
         RL_JOB=$(submit "" <<EOF
 #!/bin/bash -l
-#SBATCH --export=NONE
+#SBATCH --export=NIL
 #SBATCH --job-name=${name}
 #SBATCH --output=${OUT_DIR}/out/${name}.%j.log
 #SBATCH --error=${OUT_DIR}/out/${name}.%j.err
@@ -181,7 +181,7 @@ EOF
 )
         EXPORT_JOB=$(submit "${RL_JOB}" <<EOF
 #!/bin/bash -l
-#SBATCH --export=NONE
+#SBATCH --export=NIL
 #SBATCH --job-name=export_${name}
 #SBATCH --output=${OUT_DIR}/out/export_${name}.%j.log
 #SBATCH --error=${OUT_DIR}/out/export_${name}.%j.err

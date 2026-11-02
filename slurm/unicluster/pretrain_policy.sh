@@ -27,8 +27,8 @@ SBATCH_TIME="${SBATCH_TIME:-08:00:00}"
 
 sbatch <<EOF
 #!/bin/bash -l
-# --export=NONE: see imitation_tutor_array.sh.
-#SBATCH --export=NONE
+# --export=NIL: see imitation_tutor_array.sh.
+#SBATCH --export=NIL
 #SBATCH --job-name=pretrain_${EXPERIMENT}
 #SBATCH --output=${OUT_DIR}/job.%j.log
 #SBATCH --error=${OUT_DIR}/job.%j.err

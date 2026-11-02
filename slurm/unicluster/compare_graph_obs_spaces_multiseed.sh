@@ -60,7 +60,7 @@ for seed in "${SEEDS[@]}"; do
 
         SCRIPT=$(cat <<EOF
 #!/bin/bash -l
-#SBATCH --export=NONE
+#SBATCH --export=NIL
 #SBATCH --job-name=${obs_space}_${seed}
 #SBATCH --output=${OUT_DIR}/${obs_space}_${seed}.%j.log
 #SBATCH --error=${OUT_DIR}/${obs_space}_${seed}.%j.err

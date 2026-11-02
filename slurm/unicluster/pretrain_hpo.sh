@@ -67,8 +67,8 @@ submit() {
 
 CONVERT_JOB=$(submit "" <<EOF
 #!/bin/bash -l
-# --export=NONE: see imitation_tutor_array.sh.
-#SBATCH --export=NONE
+# --export=NIL: see imitation_tutor_array.sh.
+#SBATCH --export=NIL
 #SBATCH --job-name=convert_${STUDY}
 #SBATCH --output=${LOG_DIR}/convert.%j.log
 #SBATCH --error=${LOG_DIR}/convert.%j.err
@@ -85,7 +85,7 @@ echo "convert: ${CONVERT_JOB}"
 
 WORKER_JOB=$(submit "afterok:${CONVERT_JOB}" <<EOF
 #!/bin/bash -l
-#SBATCH --export=NONE
+#SBATCH --export=NIL
 #SBATCH --job-name=hpo_${STUDY}
 #SBATCH --output=${LOG_DIR}/worker_%a.%A.log
 #SBATCH --error=${LOG_DIR}/worker_%a.%A.err
@@ -104,7 +104,7 @@ echo "workers: ${WORKER_JOB}"
 
 SUMMARY_JOB=$(submit "afterany:${WORKER_JOB}" <<EOF
 #!/bin/bash -l
-#SBATCH --export=NONE
+#SBATCH --export=NIL
 #SBATCH --job-name=summarize_${STUDY}
 #SBATCH --output=${LOG_DIR}/summarize.%j.log
 #SBATCH --error=${LOG_DIR}/summarize.%j.err

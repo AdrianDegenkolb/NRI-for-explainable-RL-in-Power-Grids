@@ -83,9 +83,9 @@ fi
 
 sbatch <<EOF
 #!/bin/bash -l
-# --export=NONE: a conda env active in the submitting shell would otherwise put its python
+# --export=NIL: a conda env active in the submitting shell would otherwise put its python
 # first on PATH and break the 'conda' launcher (ModuleNotFoundError: No module named 'conda').
-#SBATCH --export=NONE
+#SBATCH --export=NIL
 #SBATCH --job-name=tutor_${GRID}
 #SBATCH --output=${OUT_DIR}/task_%a.%j.log
 #SBATCH --error=${OUT_DIR}/task_%a.%j.err
