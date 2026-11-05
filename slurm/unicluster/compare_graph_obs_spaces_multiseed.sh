@@ -16,7 +16,7 @@
 # Environment:
 #   EXPERIMENT_NAME  Results folder (default <today>_compare_graph_obs_spaces_IEEE14)
 #   SEEDS          Seeds to train (default "0 1 2 3 4")
-#   OBS_SPACES     Representations to train (default: all 12)
+#   OBS_SPACES     Representations to train (default: all 12; flat_rllib_mlp = flat with RLlib's default MLP)
 #   N_WORKERS      Rollout workers per run (default 48)
 #   SBATCH_TIME    Walltime per run (default 06:00:00; the August runs took 1.7–2.9 h on HoreKa)
 #   DEVICE         gpu (default): one GPU for the PPO updates, on gpu_h100, gpu_a100_il or gpu_h100_vip1
@@ -48,10 +48,18 @@ experiment.post_training_evaluation.enabled=True reward.normalize_by_episode_len
 GNN_MODEL="model=gcn_substation_readout"
 MLP_MODEL="model=flat_mlp 'model.fcnet_hiddens=[256,256,256]'"  # quoted: the job shell must not glob the brackets
 
+# flat_rllib_mlp: the flat observation with RLlib's default model (model=mlp, 256-256-256, shared policy/value
+# trunk, output layers initialised with std 0.01), as the earlier MLP baselines. Not in the default list.
+RLLIB_MLP_MODEL="model=mlp"
+
 for seed in "${SEEDS[@]}"; do
     for obs_space in "${OBS_SPACES[@]}"; do
+        obs_config="$obs_space"
         if [[ "$obs_space" == "flat" ]]; then
             MODEL_ARGS="$MLP_MODEL"
+        elif [[ "$obs_space" == "flat_rllib_mlp" ]]; then
+            MODEL_ARGS="$RLLIB_MLP_MODEL"
+            obs_config="flat"
         else
             MODEL_ARGS="$GNN_MODEL"
         fi
@@ -79,7 +87,7 @@ export PYTHONPATH="\$(pwd)/src"
 echo "Node: \$(hostname)  seed: ${seed}  obs_space: ${obs_space}  model: ${MODEL_ARGS}"
 
 python experiments/train.py ${COMMON_OVERRIDES} ${MODEL_ARGS} \
-    obs_space="graph_comparison/${obs_space}" \
+    obs_space="graph_comparison/${obs_config}" \
     experiment.name="${experiment_name}/${obs_space}" \
     experiment.seed=${seed}
 EOF
