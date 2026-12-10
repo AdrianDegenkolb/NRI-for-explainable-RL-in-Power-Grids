@@ -333,6 +333,28 @@ class ImitationInitCallback(DefaultCallbacks):
             logger.info("ImitationInitCallback: critic warm-up done, training the full policy")
 
 
+def _round_latent_graphs(worker: RolloutWorker) -> None:
+    """Switch the RL policy's relation-aware model (if any) on this worker to rounded latent graphs."""
+    policy = worker.policy_map.get(RL_POLICY) or worker.policy_map.get(_POLICY_ID)
+    if policy is not None and hasattr(policy.model, "set_graph_mode"):
+        policy.model.set_graph_mode("round")
+
+
+class GraphModeCallback(DefaultCallbacks):
+    """
+    Evaluation workers of relation-aware policies (RAPPO) use the rounded posterior instead of Gumbel samples,
+    so evaluation, like the post-training rollouts, acts on deterministic latent graphs. Rollout workers and
+    the PPO loss keep sampling (the model's default graph mode). No-op for other models.
+
+    Set before every evaluation, so recreated evaluation workers are covered too.
+    """
+
+    def on_evaluate_start(self, *, algorithm: Algorithm, **kwargs) -> None:
+        super().on_evaluate_start(algorithm=algorithm, **kwargs)
+        if algorithm.evaluation_workers is not None:
+            algorithm.evaluation_workers.foreach_worker(_round_latent_graphs, local_worker=True)
+
+
 class TuneCallback(TuneReporterBase):
     def __init__(
             self,

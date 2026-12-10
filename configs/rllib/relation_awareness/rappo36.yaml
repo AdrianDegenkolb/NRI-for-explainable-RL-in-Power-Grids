@@ -1,0 +1,35 @@
+# Latent graphs of "RAPPO on 36 Final" (Obsidian note): constant tau and betas in RL, tau annealed in the Junior.
+# The HPO tunes the final tau (sampling.tau_end), both betas, p1 and kappa; the start/end values of the RL
+# annealing follow them, so AnnealingCallback keeps everything constant in the Senior.
+sampling:
+  tau_end: 0.3                 # final tau, tuned
+  tau: ${.tau_end}             # model's initial tau
+  tau_start: ${.tau_end}       # RL (AnnealingCallback): start = end, i.e. constant
+  tau_anneal_timesteps: null
+  junior_tau_start: 1.0        # Junior: cosine from here to tau_end over the first junior_anneal_fraction of the epochs
+  junior_anneal_fraction: 0.2  # share of imitation.epochs (src/imitation/graph_regularization.py)
+
+prior:
+  prior_prob_for_graph_edge: 0.9  # p1, prior existence probability of line pairs (tuned)
+  temperature: 0.5                # kappa: the prior expects (1 + kappa) * n_line edges among the real nodes (tuned)
+
+loss:
+  beta_graph_edges: 0.01          # beta_line (tuned)
+  beta_non_graph_edges: 0.01      # beta_latent (tuned)
+  beta_graph_edges_start: ${.beta_graph_edges}
+  beta_graph_edges_end: ${.beta_graph_edges}
+  beta_non_graph_edges_start: ${.beta_non_graph_edges}
+  beta_non_graph_edges_end: ${.beta_non_graph_edges}
+  beta_anneal_timesteps: null
+
+latent_space:
+  num_edge_types: 2
+
+sparsification:
+  top_k_multiplier: 0
+  log_every_n_steps: 50
+
+pretraining:
+  num_epochs: 0  # no encoder pretraining (PretrainingCallback); the Junior pretrains the whole network
+  num_observations: 100
+  lr: 1.0e-3

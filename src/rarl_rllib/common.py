@@ -8,6 +8,7 @@ RASACTorchPolicy rely on:
 - **apply_ra_kl_loss**: computes the KL regularization between the encoder's
   posterior and the prior, adds it to a base algorithm loss, and records
   tower stats for TensorBoard logging.
+- **build_prior_batch**: per-state prior (real nodes only) for the PPO KL loss.
 - **build_prior_and_graph_masks**: constructs the batched prior tensor and
   graph-edge affiliation masks needed by the KL computation.
 - **build_ra_stats_dict / store_ra_tower_stats**: aggregate per-tower RA
@@ -33,9 +34,9 @@ _prof_total_kl: float = 0.0
 _PROF_LOG_EVERY: int = 1000  # log once every N gradient steps
 
 
-from grid2op_env.observation_converter import EDGE_INDEX, EDGE_MASK, NODES
+from grid2op_env.observation_converter import EDGE_INDEX, EDGE_MASK, NODE_MASK, NODES
 from rarl import compute_ra_kl_loss, fully_connected_edge_index, get_prior_tensor
-from rarl.prior import get_priors
+from rarl.prior import PriorBatch, batched_prior, get_priors, resolve_node_mask
 from rarl_rllib.model import RARLModel
 
 
@@ -71,22 +72,19 @@ def apply_ra_kl_loss(
     obs = train_batch["obs"]
 
     t0 = time.perf_counter()
-    prior_tensor, graph_edge_masks = build_prior_and_graph_masks(
-        policy, obs[EDGE_INDEX], obs[EDGE_MASK]
-    )
+    prior = build_prior_batch(policy, obs)
     t1 = time.perf_counter()
 
     posteriors: Tensor = model.get_posterior()
-    device = posteriors.device
-    prior_tensor = prior_tensor.to(device)
-    graph_edge_masks = graph_edge_masks.to(device)
+    prior_tensor = prior.prior.to(posteriors.device)
 
     kl_loss, kl_stats = compute_ra_kl_loss(
         posteriors=posteriors,
         prior_tensor=prior_tensor,
-        graph_edge_masks=graph_edge_masks,
+        graph_edge_masks=prior.line_mask.to(posteriors.device),
         beta=policy.current_beta_graph,
         beta_non_graph=policy.current_beta_non_graph,
+        pair_mask=prior.pair_mask.to(posteriors.device),
     )
     t2 = time.perf_counter()
 
@@ -212,6 +210,21 @@ def _get_from_conf_with_fallback(config: dict, key: str, fallback_key: str) -> f
         f"Config must contain '{key}' or '{fallback_key}', got: {list(config.keys())}"
     )
     return value
+
+
+def build_prior_batch(policy, obs: Dict[str, Tensor]) -> PriorBatch:
+    """Per-state prior of a training batch, counting only real nodes (``rarl.prior.batched_prior``).
+
+    :param policy: Policy with ``prior_prob_for_graph_edge``, ``temperature`` (kappa) and ``num_edge_types``.
+    :param obs: Batch observations with EDGE_INDEX [B, 2, E_max], EDGE_MASK [B, E_max] and optionally
+        NODE_MASK [B, N]; N comes from the policy's observation space.
+    :return: Prior [B, N*(N-1), K] with line and real-pair masks.
+    """
+    B = obs[EDGE_INDEX].shape[0]
+    N = policy.observation_space[NODES].shape[0]
+    node_mask = resolve_node_mask(obs.get(NODE_MASK), B, N, obs[EDGE_INDEX].device)
+    return batched_prior(obs[EDGE_INDEX], obs[EDGE_MASK], node_mask, policy.prior_prob_for_graph_edge,
+                         policy.temperature, policy.num_edge_types)
 
 
 def build_prior_and_graph_masks(

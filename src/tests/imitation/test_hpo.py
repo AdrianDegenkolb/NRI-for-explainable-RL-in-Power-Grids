@@ -96,6 +96,20 @@ class TestPruning(unittest.TestCase):
         history = [{"epoch": 1, "val_kl": 0.5}, {"epoch": 2, "val_kl": 0.2}, {"epoch": 3, "val_kl": 0.3}]
         self.assertEqual(hpo.best_epoch(history, "val_kl")["epoch"], 2)
 
+    def test_annealing_epochs_are_not_reported(self):
+        trial = optuna.create_study(pruner=_AlwaysPrune()).ask()
+        hpo.pruning_callback(trial, "val_kl")(1, {"val_kl": 0.3, "selectable": False})  # no prune
+        self.assertEqual(trial.storage.get_trial(trial._trial_id).intermediate_values, {})
+
+    def test_best_epoch_ignores_annealing_epochs(self):
+        history = [{"epoch": 1, "val_kl": 0.1, "selectable": False}, {"epoch": 2, "val_kl": 0.4, "selectable": True},
+                   {"epoch": 3, "val_kl": 0.3, "selectable": True}]
+        self.assertEqual(hpo.best_epoch(history, "val_kl")["epoch"], 3)
+
+    def test_best_epoch_falls_back_to_last_row(self):
+        history = [{"epoch": 1, "val_kl": 0.1, "selectable": False}, {"epoch": 2, "val_kl": 0.4, "selectable": False}]
+        self.assertEqual(hpo.best_epoch(history, "val_kl")["epoch"], 2)
+
 
 class TestSamplerSeedAndPruner(unittest.TestCase):
     def test_seed_is_stable_and_differs_between_studies_and_workers(self):

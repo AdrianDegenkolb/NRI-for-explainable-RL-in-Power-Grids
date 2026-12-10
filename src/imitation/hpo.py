@@ -99,9 +99,14 @@ def apply_overrides(cfg: DictConfig, overrides: dict[str, Any]) -> DictConfig:
 
 
 def pruning_callback(trial: optuna.Trial, monitor: str) -> EpochCallback:
-    """Epoch callback that reports `monitor` to Optuna and raises `optuna.TrialPruned` if told to prune."""
+    """Epoch callback that reports `monitor` to Optuna and raises `optuna.TrialPruned` if told to prune.
+
+    Epochs that are not selectable (tau annealing of relation-aware models) are neither reported nor pruned.
+    """
 
     def callback(epoch: int, row: dict[str, float]) -> None:
+        if not row.get("selectable", True):
+            return
         trial.report(row[monitor], step=epoch)
         if trial.should_prune():
             raise optuna.TrialPruned(f"Pruned after epoch {epoch} ({monitor}={row[monitor]:.4f})")
@@ -110,8 +115,12 @@ def pruning_callback(trial: optuna.Trial, monitor: str) -> EpochCallback:
 
 
 def best_epoch(history: list[dict], monitor: str) -> dict[str, float]:
-    """History row with the lowest `monitor` (the epoch whose weights the run keeps)."""
-    return min(history, key=lambda row: row[monitor])
+    """Selectable history row with the lowest `monitor` (the epoch whose weights the run keeps).
+
+    Falls back to the last row if no epoch is selectable (training ended during tau annealing).
+    """
+    selectable = [row for row in history if row.get("selectable", True)]
+    return min(selectable, key=lambda row: row[monitor]) if selectable else history[-1]
 
 
 def make_objective(

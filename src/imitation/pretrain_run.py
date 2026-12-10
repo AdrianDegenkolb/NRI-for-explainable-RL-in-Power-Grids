@@ -34,6 +34,7 @@ from core.rllib_config import PPO_CUSTOM_MODELS, build_model_config
 from grid2op_env.observation_converter import make_observation_converter
 from grid2op_env.utils import make_g2op_env
 from imitation.dataset import ImitationData, load_split, split_indices
+from imitation.graph_regularization import graph_regularization_from_config
 from imitation.pretrain import (
     GOOD_ACTION_TOLERANCE,
     EpochCallback,
@@ -119,7 +120,7 @@ def pretrain_config(cfg: DictConfig) -> PretrainConfig:
     im = cfg.imitation
     return PretrainConfig(epochs=im.epochs, batch_size=im.batch_size, lr=im.lr, weight_decay=im.weight_decay,
                           patience=im.patience, device=im.device, seed=cfg.experiment.seed,
-                          monitor=im.get("monitor", "kl"))
+                          monitor=im.get("monitor", "kl"), graph=graph_regularization_from_config(cfg))
 
 
 def build_datasets(cfg: DictConfig, env_config: dict[str, Any]) -> ImitationSets:
@@ -203,7 +204,7 @@ def run_pretraining(
     device = torch.device(config.device)
     np.savez_compressed(out_dir / VAL_PREDICTIONS_FILE, **predict(model, sets.val, config.batch_size, device),
                         n_actions=sets.n_actions, good_action_tolerance=GOOD_ACTION_TOLERANCE)
-    test_metrics = evaluate(model, sets.test, config.batch_size, device)
+    test_metrics = evaluate(model, sets.test, config.batch_size, device, config.graph)
     (out_dir / TEST_METRICS_FILE).write_text(json.dumps({"n_train": len(sets.train), **test_metrics}, indent=1))
     logger.info(f"Test: {test_metrics}. Wrote {out_dir / WEIGHTS_FILE}")
     return history, test_metrics

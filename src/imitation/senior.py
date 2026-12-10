@@ -4,7 +4,8 @@ the network of a Junior run (experiments/pretrain_policy.py or one trial of expe
 
 `ImitationInitCallback` loads the Junior's weights strictly, so the RL model must have the Junior's
 architecture and observation space. The overrides repeat every value of the `model` and `obs_space`
-sections of the Junior's `config.yaml`; the RL baseline uses them too, so all agents share one network.
+sections of the Junior's `config.yaml`; the RL baseline uses them too, so all agents share one network. Relation-aware
+Juniors (RAPPO) also pass on `relation_awareness` (final tau, betas, p1, kappa), kept constant in RL.
 Dropout is replaced (default 0): RLlib samples in eval mode but updates in train mode, so dropout would
 make PPO's probability ratio noisy. Dropout has no parameters, so the weights still load.
 """
@@ -16,6 +17,9 @@ from typing import Any
 from omegaconf import DictConfig, OmegaConf
 
 ARCHITECTURE_SECTIONS = ("model", "obs_space")
+# Relation-aware Juniors (model with an encoder) also pass on their latent-graph settings (tau, betas, prior),
+# which the Senior keeps constant.
+RELATION_AWARE_SECTION = "relation_awareness"
 # Machine-specific paths, filled by the RL run's own config instead.
 SKIPPED_KEYS = frozenset({"model.gnn.edge_probs_path"})
 DROPOUT_KEY = "dropout_prob"
@@ -57,10 +61,14 @@ def architecture_overrides(junior_cfg: DictConfig, dropout_prob: float | None = 
         dropout_prob: Replaces every `dropout_prob` of the model; None keeps the Junior's.
 
     Returns:
-        Overrides like `++model.gnn.hidden_dim=512` (`++` adds keys the RL config may lack).
+        Overrides like `++model.gnn.hidden_dim=512` (`++` adds keys the RL config may lack); for relation-aware
+        Juniors also every `relation_awareness` value.
     """
     overrides = []
-    for section in ARCHITECTURE_SECTIONS:
+    sections = ARCHITECTURE_SECTIONS
+    if junior_cfg.model.get("encoder") is not None:
+        sections += (RELATION_AWARE_SECTION,)
+    for section in sections:
         values = OmegaConf.to_container(junior_cfg[section], resolve=False)
         for key, value in flatten(values, section).items():
             if key in SKIPPED_KEYS:

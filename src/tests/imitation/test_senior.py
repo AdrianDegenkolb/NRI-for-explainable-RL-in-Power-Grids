@@ -71,6 +71,29 @@ class TestArchitectureOverrides(unittest.TestCase):
         self.assertEqual(shlex.split(shell_overrides(overrides)), overrides)
 
 
+class TestRelationAwareOverrides(unittest.TestCase):
+    """RAPPO Juniors also pass on their latent-graph settings, which stay constant in RL."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.junior = compose_config("pretrain_hpo_rappo36", ["relation_awareness.sampling.tau_end=0.2",
+                                                              "relation_awareness.loss.beta_graph_edges=0.05"])
+        overrides = architecture_overrides(OmegaConf.create(OmegaConf.to_container(cls.junior, resolve=True)))
+        cls.rl = compose_config("config", ["training=ppo", "env=case36", "model=rappo_substation",
+                                           "obs_space=graph_comparison/substation", "relation_awareness=disabled",
+                                           "imitation=default"] + overrides)
+
+    def test_latent_graph_settings_are_passed_on(self):
+        ra = self.rl.relation_awareness
+        self.assertEqual((ra.sampling.tau, ra.sampling.tau_start, ra.sampling.tau_end), (0.2, 0.2, 0.2))
+        self.assertEqual((ra.loss.beta_graph_edges_start, ra.loss.beta_graph_edges_end), (0.05, 0.05))
+        self.assertEqual(ra.prior.prior_prob_for_graph_edge, self.junior.relation_awareness.prior.prior_prob_for_graph_edge)
+
+    def test_gnn_juniors_pass_no_relation_awareness(self):
+        gnn_junior = compose_config("pretrain_hpo", JUNIOR_OVERRIDES)
+        self.assertFalse(any(o.startswith("++relation_awareness") for o in architecture_overrides(gnn_junior)))
+
+
 if __name__ == "__main__":
     unittest.main()
 

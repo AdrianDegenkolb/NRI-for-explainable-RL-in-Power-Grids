@@ -15,10 +15,13 @@ from torch import nn, Tensor
 logger = logging.getLogger(__name__)
 
 from core.utils import getl
-from grid2op_env.observation_converter import NODES, EDGE_INDEX, EDGE_MASK
+from grid2op_env.observation_converter import NODES, EDGE_INDEX, EDGE_MASK, NODE_MASK, NODE_SUBSTATIONS
 from rarl import RAFeatureExtractor
+from rarl.nn.feature_extractor import GraphMode
+from rarl.prior import resolve_node_mask
 from rarl_rllib.model import RARLModel
 from rarl_rllib.common import assert_graph_obs_space_and_get_x_dim
+from rarl_rllib.ppo.gnn_ppo_model import substation_count
 
 
 class RAActorCriticModel(TorchModelV2, RARLModel):
@@ -61,6 +64,7 @@ class RAActorCriticModel(TorchModelV2, RARLModel):
             num_layers: 3           # RAGNN depth
             dropout_prob: 0.0       # dropout (default 0)
             residual: true          # residual connections (default true)
+            readout: mean           # "mean" or "substation" (needs NODE_SUBSTATIONS in the obs)
           sampling:
             tau: 1.0                # initial Gumbel-Softmax temperature;
                                     # may also be keyed as tau_end for
@@ -73,6 +77,10 @@ class RAActorCriticModel(TorchModelV2, RARLModel):
         most recent forward pass.
     set_tau(tau: float)
         Updates the Gumbel-Softmax temperature in the underlying sampler.
+    set_graph_mode(mode)
+        "sample" (default), "round" or "soft"; see ``rarl.nn.feature_extractor.GraphMode``.
+    get_pair_mask() -> Tensor
+        Pairs of real nodes [B, E] of the most recent forward pass (NODE_MASK of padded graphs).
     """
 
     def __init__(
@@ -107,6 +115,8 @@ class RAActorCriticModel(TorchModelV2, RARLModel):
             else:
                 logger.warning("Unknown number of powerlines (n_powerlines_directed). Sparsification is skipped")
 
+        readout = getl(gnn_cfg, "readout", "mean")
+        n_sub = substation_count(obs_space) if readout == "substation" else None
         self.ragnn = RAFeatureExtractor(
             x_dim=x_dim,
             graph_max_degree=enc_cfg["max_degree"],
@@ -125,9 +135,12 @@ class RAActorCriticModel(TorchModelV2, RARLModel):
             conv_type=getl(gnn_cfg, "conv_type", "gcn"),
             sparsify_threshold=getl(gnn_cfg, "sparsify_threshold", 0.0),
             diagnose_every=getl(gnn_cfg, "diagnose_every", 0),
+            readout=readout,
+            n_sub=n_sub,
         )
 
-        gnn_out_space = Box(-np.inf, np.inf, shape=(getl(gnn_cfg, "out_dim", 64),), dtype=np.float32)
+        out_dim = getl(gnn_cfg, "out_dim", 64) * (n_sub if readout == "substation" else 1)
+        gnn_out_space = Box(-np.inf, np.inf, shape=(out_dim,), dtype=np.float32)
         self.mlp = FullyConnectedNetwork(
             obs_space=gnn_out_space,
             action_space=action_space,
@@ -163,11 +176,18 @@ class RAActorCriticModel(TorchModelV2, RARLModel):
         edge_index_batch += offsets.unsqueeze(0)
         self._timings["edge_prep_ms"] = (time.perf_counter() - t0) * 1000
 
+        node_mask = resolve_node_mask(input_dict["obs"].get(NODE_MASK), B, N, device).reshape(B * N)
+        node_substations = input_dict["obs"].get(NODE_SUBSTATIONS)
+        if node_substations is not None:
+            node_substations = node_substations.reshape(B * N, -1).long()
+
         # RAGNN to produce graph-level representation [B, gnn_out_dim]
         gnn_out, self.batched_p_z_given_x = self.ragnn(
             x=x,
             batch=batch,
-            powerline_edge_index=edge_index_batch.to(dtype=torch.long)
+            powerline_edge_index=edge_index_batch.to(dtype=torch.long),
+            node_mask=node_mask,
+            node_substations=node_substations,
         )
 
         # Pass GNN output through FCN (which expects input_dict format)
@@ -186,6 +206,15 @@ class RAActorCriticModel(TorchModelV2, RARLModel):
 
     def set_tau(self, tau: float):
         self.ragnn.set_tau(tau)
+
+    def set_graph_mode(self, mode: GraphMode) -> None:
+        """Select how the encoder's logits become edge weights (see ``GraphMode``)."""
+        self.ragnn.set_graph_mode(mode)
+
+    def get_pair_mask(self) -> Tensor:
+        """Pairs of real nodes [B, E] of the most recent forward pass."""
+        assert self.ragnn.last_pair_mask is not None, "Pair mask not computed yet."
+        return self.ragnn.last_pair_mask
 
     def value_function(self) -> Tensor:
         # RLlib expects shape [B]

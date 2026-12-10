@@ -29,7 +29,7 @@ from analysis.episodes import make_episodes
 from core.heuristic_actions import reconnection_rule
 from grid2op_env.observation_converter import ObservationConverter
 from grid2op_env.utils import chronic_seed
-from imitation.pretrain import policy_logits
+from imitation.pretrain import eval_mode, policy_logits
 from imitation.tutor import DO_NOTHING_INDEX, Tutor
 
 logger = logging.getLogger(__name__)
@@ -60,8 +60,8 @@ def choose_action(model: TorchModelV2, gym_obs: dict, device: torch.device) -> i
 
 
 def greedy_chooser(model: TorchModelV2, device: torch.device) -> ActionChooser:
-    """Chooser that takes the argmax action of `model` (switched to eval mode)."""
-    model.eval()
+    """Chooser that takes the argmax action of `model` (eval mode, rounded latent graphs for RAPPO)."""
+    eval_mode(model)
     return lambda obs, gym_obs: choose_action(model, gym_obs, device)
 
 
@@ -70,9 +70,9 @@ def top_k_chooser(model: TorchModelV2, device: torch.device, tutor: Tutor, k: in
 
     The best simulated action is taken only if it beats simulated do-nothing by more than the
     Tutor's margin, otherwise do-nothing (see `imitation.tutor.select_action`). With k = number of
-    actions this is the Tutor itself, whatever the ranking.
+    actions this is the Tutor itself, whatever the ranking. Relation-aware models use rounded latent graphs.
     """
-    model.eval()
+    eval_mode(model)
 
     def choose(obs: BaseObservation, gym_obs: dict) -> int:
         logits = action_logits(model, gym_obs, device)

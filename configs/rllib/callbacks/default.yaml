@@ -6,5 +6,6 @@ callbacks:
   - _target_: rarl_rllib.callback.TimerCallback
   - _target_: rarl_rllib.callback.PretrainingCallback
   - _target_: rarl_rllib.callback.ImitationInitCallback
+  - _target_: rarl_rllib.callback.GraphModeCallback
 
 # annealing and pretraining are configured under relation_awareness

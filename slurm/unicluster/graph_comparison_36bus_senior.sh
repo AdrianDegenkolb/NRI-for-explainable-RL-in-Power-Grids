@@ -49,6 +49,8 @@
 #                        no Junior job); missing ones are trained
 #   SEEDS                Seeds of Junior and Senior (default "0 1 2 3 4")
 #   PREFIX               HPO study prefix (default graph36)
+#   GRAPH_MODEL          Base model config of the graph representations (default gcn_substation_readout;
+#                        rappo_substation for RAPPO, see rappo_36bus.sh)
 #   RL_DEVICES           Seniors per seed, raced (default "cpu gpu"; "cpu" or "gpu" alone runs one)
 #   NB_TIMESTEPS         RL agent steps per Senior (default 200000)
 #   N_WORKERS            RL rollout workers (default 24; the PPO updates, not sampling, dominate the run time)
@@ -75,6 +77,7 @@ read -r -a SEEDS <<< "${SEEDS:-0 1 2 3 4}"
 read -r -a RL_DEVICES <<< "${RL_DEVICES:-cpu gpu}"
 read -r -a EVAL_SPLITS <<< "${EVAL_SPLITS:-val test}"
 PREFIX="${PREFIX:-graph36}"
+GRAPH_MODEL="${GRAPH_MODEL:-gcn_substation_readout}"
 NB_TIMESTEPS="${NB_TIMESTEPS:-200000}"
 N_WORKERS="${N_WORKERS:-24}"
 WARMUP_ITERS="${WARMUP_ITERS:-10}"
@@ -104,7 +107,7 @@ LOG_DIR="${OUT_DIR}/out"
 declare -A BEST_DIRS ARCH_OVERRIDES BASE_MODEL
 for obs in "${OBS_SPACES[@]}"; do
     # flat: RLlib's default model on the flattened features (its Junior's config has custom_model: null)
-    if [[ "${obs}" == "flat" ]]; then BASE_MODEL[$obs]=mlp; else BASE_MODEL[$obs]=gcn_substation_readout; fi
+    if [[ "${obs}" == "flat" ]]; then BASE_MODEL[$obs]=mlp; else BASE_MODEL[$obs]=${GRAPH_MODEL}; fi
     best_dir="results/junior/${PREFIX}_${obs}/best"
     if [[ ! -f "${best_dir}/config.yaml" ]]; then
         echo "${best_dir}/config.yaml not found: run graph_comparison_36bus_il.sh first." >&2

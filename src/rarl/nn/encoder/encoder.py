@@ -92,6 +92,7 @@ class GraphormerNRIEncoder(nn.Module):
         powerline_edge_index: Tensor,
         edge_set: Optional[Tensor] = None,
         batch: Optional[LongTensor] = None,
+        node_mask: Optional[Tensor] = None,
     ) -> Tensor:
         """
         Predict edge-type logits.
@@ -101,6 +102,7 @@ class GraphormerNRIEncoder(nn.Module):
             compute node degrees and path lengths for structural encodings.
         :param edge_set: Edges to predict [2, B*E]. Defaults to fully-connected.
         :param batch: Batch vector [B*N].
+        :param node_mask: Real nodes [B*N]; padded nodes are excluded from attention. None = all real.
         :return: Edge-type logits [B*E, K].
         """
         BxN = x.shape[0]
@@ -120,10 +122,11 @@ class GraphormerNRIEncoder(nn.Module):
             # in_degree and out_degree should be the same here since the edge index contains both directions
             node_deg = torch.max(in_deg, out_deg)
 
+        key_mask = None if node_mask is None else node_mask.view(B, N)
         h = self.node_in_lin(x) + self.centrality(node_deg)
         bias = self.spatial(path_dists)
         for layer in self.layers:
-            h = layer(h, bias, batch)
+            h = layer(h, bias, batch, key_mask)
 
         # Predict K attention maps → logits for each edge type
         logits = torch.stack([

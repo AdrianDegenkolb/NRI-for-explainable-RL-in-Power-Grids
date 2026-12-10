@@ -84,8 +84,14 @@ class RAGNN(nn.Module):
             residual: bool = True,
             sparsify_threshold: float = 0.0,
             diagnose_every: int = 0,
+            readout: ReadoutType = "mean",
+            n_sub: Optional[int] = None,
     ):
         super().__init__()
+        if readout == "substation" and n_sub is None:
+            raise ValueError("readout='substation' needs n_sub.")
+        self.readout = readout
+        self.n_sub = n_sub
         self.residual = residual
         self.edge_type_range = (
             range(num_edge_types - 1) if skip_last else range(num_edge_types)
@@ -121,13 +127,17 @@ class RAGNN(nn.Module):
             edge_index: Tensor,
             edge_type_posterior: Tensor,
             batch: Tensor,
+            node_substations: Optional[Tensor] = None,
+            num_graphs: Optional[int] = None,
     ) -> Tensor:
         """
         :param x: Node features [N, x_dim].
         :param edge_index: Graph connectivity [2, E].
         :param edge_type_posterior: Soft or hard edge-type assignments [E, K].
         :param batch: Batch vector [N].
-        :return: Graph-level embeddings [B, x_out_dim].
+        :param node_substations: Substation(s) of every node [N, 2], -1 = none (substation readout only).
+        :param num_graphs: Graphs in the batch B (substation readout only).
+        :return: Graph-level embeddings [B, x_out_dim] (mean readout) or [B, n_sub * x_out_dim] (substation).
         """
         assert edge_type_posterior.size(0) == edge_index.size(1)
 
@@ -173,6 +183,8 @@ class RAGNN(nn.Module):
             h = self.dropout(h)
             h = h + h_new if self.residual else h_new
 
+        if self.readout == "substation":
+            return substation_readout(self.final(h), batch, node_substations, num_graphs, self.n_sub)
         return global_mean_pool(self.final(h), batch)
 
 

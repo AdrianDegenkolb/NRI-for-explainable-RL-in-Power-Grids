@@ -9,6 +9,10 @@ and soft labels, whose cross-entropy can never fall below their entropy.
 The network is built through RLlib's ModelCatalog exactly as PPO builds the RL_POLICY model, so
 the trained `state_dict` loads into the policy unchanged (`rarl_rllib.callback.ImitationInitCallback`).
 Only the policy logits are trained; the value branch is left to the critic warm-up in RL.
+
+Relation-aware models (RAPPO) add the latent-graph KL term and anneal tau (`imitation.graph_regularization`);
+they train on hard Gumbel samples and are validated on the rounded posterior. With annealing, only epochs after
+it count for model selection and early stopping (history column `selectable`).
 """
 from __future__ import annotations
 
@@ -26,6 +30,8 @@ from ray.rllib.models import ModelCatalog
 from ray.rllib.models.torch.torch_modelv2 import TorchModelV2
 from torch.utils.data import DataLoader, Dataset
 
+from imitation.graph_regularization import (GraphRegularization, graph_health, graph_kl, prior_for,
+                                            set_graph_mode, tau_at)
 from imitation.tutor import DO_NOTHING_INDEX
 
 logger = logging.getLogger(__name__)
@@ -49,6 +55,7 @@ class PretrainConfig:
         device: Torch device.
         seed: Seed for initialisation and shuffling.
         monitor: Validation metric (key of `evaluate`) for early stopping and the best epoch; lower is better.
+        graph: Latent-graph settings of relation-aware models; None for other models.
     """
 
     epochs: int = 50
@@ -59,6 +66,7 @@ class PretrainConfig:
     device: str = "cpu"
     seed: int = 42
     monitor: str = "kl"
+    graph: GraphRegularization | None = None
 
 
 # Called after every epoch with (epoch, history row); may raise to stop training (e.g. optuna.TrialPruned).
@@ -138,8 +146,23 @@ def regret_top_k(logits: torch.Tensor, rho: torch.Tensor, k: int) -> torch.Tenso
     return chosen - rho.min(dim=-1).values
 
 
+def eval_mode(model: TorchModelV2) -> None:
+    """Eval mode; relation-aware models round their posterior (deterministic graphs)."""
+    model.eval()
+    set_graph_mode(model, "round")
+
+
+def _graph_stats(model: TorchModelV2, obs: dict, graph: GraphRegularization) -> dict[str, float]:
+    """Sums over a validation batch of the KL parts and graph health (see `graph_health`)."""
+    _, kl = graph_kl(model, obs, graph)
+    health = graph_health(model.get_posterior(), prior_for(obs, graph))
+    b = len(next(iter(health.values())))
+    return {**{k: v.item() * b for k, v in kl.items()}, **{k: v.sum().item() for k, v in health.items()}}
+
+
 @torch.no_grad()
-def evaluate(model: TorchModelV2, dataset: Dataset, batch_size: int, device: torch.device) -> dict[str, float]:
+def evaluate(model: TorchModelV2, dataset: Dataset, batch_size: int, device: torch.device,
+             graph: GraphRegularization | None = None) -> dict[str, float]:
     """Validation metrics.
 
     Always: loss (cross-entropy), entropy (of the targets), kl (loss - entropy), accuracy (argmax =
@@ -148,9 +171,10 @@ def evaluate(model: TorchModelV2, dataset: Dataset, batch_size: int, device: tor
     good_action_rate (argmax within GOOD_ACTION_TOLERANCE of the best valid action), regret (mean
     rho excess of the argmax over the best valid action; invalid choices count as missing),
     invalid_rate (argmax not valid), regret_top<k> for k in TOP_K (mean `regret_top_k` over the
-    states with a valid action).
+    states with a valid action). With `graph` (relation-aware models): kl_line, kl_latent (unweighted mean KL
+    per pair), density and discreteness (`graph_health`) of the rounded-mode forward passes.
     """
-    model.eval()
+    eval_mode(model)
     sums: dict[str, float] = {}
     n_regret = 0
     n_with_valid = 0
@@ -170,6 +194,8 @@ def evaluate(model: TorchModelV2, dataset: Dataset, batch_size: int, device: tor
             **{f"top{k}": hits[:, :k].any(dim=-1).sum().item() for k in TOP_K},
             "do_nothing_rate": (pred == DO_NOTHING_INDEX).sum().item(),
         }
+        if graph is not None:
+            stats.update(_graph_stats(model, batch["obs"], graph))
         if "max_rho" in batch:
             rho = valid_rho(batch["max_rho"], batch["valid"])
             best = rho.min(dim=-1).values
@@ -208,7 +234,7 @@ def predict(model: TorchModelV2, dataset: Dataset, batch_size: int, device: torc
             good_rank: highest rank of an action within GOOD_ACTION_TOLERANCE of the best valid action;
                 inf if no action is valid.
     """
-    model.eval()
+    eval_mode(model)
     out: dict[str, list[torch.Tensor]] = {}
     for batch in DataLoader(dataset, batch_size=batch_size):
         batch = _to_device(batch, device)
@@ -240,23 +266,47 @@ def predict(model: TorchModelV2, dataset: Dataset, batch_size: int, device: torc
     return {key: torch.cat(values).numpy() for key, values in out.items()}
 
 
-def train_epoch(model: TorchModelV2, loader: DataLoader, optimizer: torch.optim.Optimizer, device: torch.device) -> float:
+def train_epoch(model: TorchModelV2, loader: DataLoader, optimizer: torch.optim.Optimizer, device: torch.device,
+                graph: GraphRegularization | None = None, epoch: int = 1) -> dict[str, float]:
     """One pass over the training data.
 
+    Args:
+        model: Policy network.
+        loader: Training batches.
+        optimizer: Optimizer of the model's parameters.
+        device: Torch device.
+        graph: Latent-graph settings (relation-aware models): adds the KL term and sets tau per step.
+        epoch: 1-based epoch, for the tau schedule.
+
     Returns:
-        Mean training cross-entropy of the epoch.
+        Means over the epoch: `train_loss` (cross-entropy); with `graph` also `train_kl_line`, `train_kl_latent`
+        (unweighted) and `tau` (at the epoch's last step).
     """
     model.train()
-    total, count = 0.0, 0
-    for batch in loader:
+    set_graph_mode(model, "sample")
+    sums: dict[str, float] = {}
+    count = 0
+    for i, batch in enumerate(loader):
         batch = _to_device(batch, device)
+        if graph is not None:
+            model.set_tau(tau_at((epoch - 1) * len(loader) + i, len(loader), graph))
         loss = soft_cross_entropy(policy_logits(model, batch["obs"]), batch["target"])
+        stats = {"train_loss": loss.item()}
+        if graph is not None:
+            kl_loss, kl = graph_kl(model, batch["obs"], graph)
+            loss = loss + kl_loss
+            stats.update({f"train_{k}": v.item() for k, v in kl.items()})
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
-        total += loss.item() * len(batch["target"])
-        count += len(batch["target"])
-    return total / count
+        b = len(batch["target"])
+        for key, value in stats.items():
+            sums[key] = sums.get(key, 0.0) + value * b
+        count += b
+    means = {k: v / count for k, v in sums.items()}
+    if graph is not None:
+        means["tau"] = tau_at(epoch * len(loader) - 1, len(loader), graph)
+    return means
 
 
 def train(
@@ -287,15 +337,20 @@ def train(
     loader = DataLoader(train_set, batch_size=config.batch_size, shuffle=True, generator=generator)
 
     best_value, best_state, epochs_without_gain = np.inf, copy.deepcopy(model.state_dict()), 0
+    first_selectable = 1 + (config.graph.anneal_epochs if config.graph is not None else 0)
     history = []
     for epoch in range(1, config.epochs + 1):
-        train_loss = train_epoch(model, loader, optimizer, device)
-        val = evaluate(model, val_set, config.batch_size, device)
-        history.append({"epoch": epoch, "train_loss": train_loss, **{f"val_{k}": v for k, v in val.items()}})
+        train_stats = train_epoch(model, loader, optimizer, device, config.graph, epoch)
+        val = evaluate(model, val_set, config.batch_size, device, config.graph)
+        history.append({"epoch": epoch, **train_stats, **{f"val_{k}": v for k, v in val.items()},
+                        "selectable": epoch >= first_selectable})
         logger.info(" ".join(f"{k}={v:.4f}" if isinstance(v, float) else f"{k}={v}" for k, v in history[-1].items()))
         if epoch_callback is not None:
             epoch_callback(epoch, history[-1])
 
+        if epoch < first_selectable:
+            best_state = copy.deepcopy(model.state_dict())  # fallback if training ends during annealing
+            continue
         if val[config.monitor] < best_value:
             best_value, best_state, epochs_without_gain = val[config.monitor], copy.deepcopy(model.state_dict()), 0
         else:

@@ -150,6 +150,15 @@ Hydra Config
   `_value_branch` (`rarl_rllib.callback.is_value_parameter`).
   `experiments/senior_results.ipynb` plots TensorBoard curves (`src/analysis/training_curves.py`) and survival
   tables (`analysis.episodes.survival_metrics`, shared with the Junior notebook).
+  RAPPO on 36 (Obsidian note "RAPPO on 36 Final"): `slurm/unicluster/rappo_36bus.sh hpo|senior` runs RAPPO
+  (`model=rappo_substation`: encoder → RAGNN with the per-substation readout, `relation_awareness=rappo36`) through the
+  same Junior → Senior pipeline as the graph comparison. The RAPPO model respects `NODE_MASK` (padded nodes excluded
+  from attention, messages, readout, prior and KL; per-state prior `rarl.prior.batched_prior`) and has graph modes
+  (`rarl.nn.feature_extractor.GraphMode`): hard Gumbel samples for rollout workers, the PPO loss and Junior training,
+  the rounded posterior for evaluation workers (`GraphModeCallback`), Junior validation and rollouts, soft for IG.
+  The Junior adds the KL term and anneals tau (`src/imitation/graph_regularization.py`); only epochs after annealing
+  count for selection and pruning (history column `selectable`). Seniors get the Junior's `relation_awareness` values
+  and keep tau and both betas constant. Compute: `slurm/unicluster/benchmark_rappo36.sh`.
   Results per pipeline step: `results/teacher/`, `results/tutor/` (Tutor runs, `<run>/experience` + `summary`),
   `results/junior/` (pretraining, HPO studies, rollouts), `results/senior/` (PPO fine-tuning + val/test rollouts).
   Notebooks: `experiments/{teacher,tutor,junior,senior}_results.ipynb`.
