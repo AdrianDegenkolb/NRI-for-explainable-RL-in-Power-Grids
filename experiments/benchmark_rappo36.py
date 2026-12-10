@@ -111,11 +111,12 @@ def sample_train_states(cfg: DictConfig, n_states: int, seed: int) -> tuple[Imit
 def make_kl_loss(cfg: DictConfig) -> ExtraLoss:
     """RAPPO's KL term against the static prior, as `rarl_rllib.common.apply_ra_kl_loss` computes it."""
     ra = cfg.relation_awareness
-    cache: dict[str, torch.Tensor] = {}
+    cache: dict[torch.device, tuple[torch.Tensor, torch.Tensor]] = {}  # device -> (prior, graph-edge mask)
 
     def kl_loss(model: Any, obs: dict[str, torch.Tensor]) -> torch.Tensor:
         """KL(posterior || prior) weighted by the config's betas."""
-        if "prior" not in cache:
+        device = obs[NODES].device
+        if device not in cache:
             n_nodes = obs[NODES].shape[1]
             all_edges = fully_connected_edge_index(n_nodes)
             graph_edges = obs[EDGE_INDEX][0][:, obs[EDGE_MASK][0].bool()].cpu()
@@ -123,12 +124,12 @@ def make_kl_loss(cfg: DictConfig) -> ExtraLoss:
                                            all_edges.shape[1] - graph_edges.shape[1], ra.prior.temperature)
             prior, mask = get_prior_tensor(graph_edges, all_edges, g_prior, ng_prior,
                                            ra.latent_space.num_edge_types, return_mask=True)
-            cache["prior"], cache["mask"] = prior.to(obs[NODES].device), mask.to(obs[NODES].device)
+            cache[device] = (prior.to(device), mask.to(device))
+        prior, mask = cache[device]
         posterior = model.get_posterior()
         batch_size = posterior.shape[0]
-        loss, _ = compute_ra_kl_loss(posterior, cache["prior"].expand(batch_size, -1, -1),
-                                     cache["mask"].expand(batch_size, -1), ra.loss.beta_graph_edges,
-                                     ra.loss.beta_non_graph_edges)
+        loss, _ = compute_ra_kl_loss(posterior, prior.expand(batch_size, -1, -1), mask.expand(batch_size, -1),
+                                     ra.loss.beta_graph_edges, ra.loss.beta_non_graph_edges)
         return loss
 
     return kl_loss
