@@ -10,7 +10,8 @@ Tutor's rule picks among them (`imitation.rollout.top_k_chooser`); results go to
 `--do-nothing` the agent always plays do-nothing (plus line reconnection) instead; the run
 directory then only provides the env config, and `--out-dir` keeps its episode table apart.
 Chronics come from a split file of the train env, or with `--env-split val|test` are all chronics
-of that Grid2Op env, which no stage of the imitation pipeline has seen. They are sharded over SLURM
+of that Grid2Op env, which no stage of the imitation pipeline has seen. `--split-name all` takes all
+chronics of the train env (the RL training chronics), written as `episodes_trainenv_<task>.csv`. They are sharded over SLURM
 array tasks with a stride (task t of n takes chronics t, t+n, ...).
 
 Example:
@@ -47,9 +48,10 @@ def select_chronics(env: BaseEnv, cfg: DictConfig, args: argparse.Namespace) -> 
     """This task's chronics and the tag of the output file.
 
     Returns:
-        `(chronic names, tag)`; tag is the split name for the train env, else `<env_split>env`.
+        `(chronic names, tag)`; tag is the split name for the train env, else `<env_split>env`
+        (also for `--split-name all`, which takes every chronic of the train env).
     """
-    if args.env_split == "train":
+    if args.env_split == "train" and args.split_name != "all":
         all_chronics = load_split(Path(args.split_file or cfg.imitation.split))[args.split_name]
         tag = args.split_name
     else:
@@ -107,8 +109,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--run-dir", required=True, help="Output dir of experiments/pretrain_policy.py")
     parser.add_argument("--split-file", default=None, help="Default: the split the policy was trained with")
-    parser.add_argument("--split-name", default="test", choices=["train", "val", "test"],
-                        help="Split of --split-file; only used with --env-split train")
+    parser.add_argument("--split-name", default="test", choices=["train", "val", "test", "all"],
+                        help="Split of --split-file; only used with --env-split train. 'all' takes every chronic "
+                             "of the train env, i.e. the chronics RL trains on (e.g. a do-nothing reference)")
     parser.add_argument("--env-split", default="train", choices=["train", "val", "test"],
                         help="Grid2Op env to roll out in; val/test use all of its chronics")
     parser.add_argument("--task-id", type=int, default=0)
