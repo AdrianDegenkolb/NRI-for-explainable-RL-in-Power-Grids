@@ -65,7 +65,16 @@
 #   SBATCH_TIME_IL       Walltime per Junior incl. rollouts (default 01:30:00; the best HPO trials trained 2-10 min)
 #   SBATCH_TIME_RL_CPU   Walltime per CPU Senior (default 48:00:00; the CPU Seniors of 2026_10_26 took 22-37 h)
 #   SBATCH_TIME_RL_GPU   Walltime per GPU Senior (default 24:00:00; must stay below gpu_a100_il's 48 h)
+#   RAY_HEALTH_CHECK_FAILURES  Missed GCS health checks (one per ~13 s when unresponsive) before Ray declares the
+#                        node dead (default 60, ~13 min; Ray's default 5 killed 7 CPU Seniors of
+#                        2026_11_11_IEEE36_graph_comparison_senior_v2 after node stalls of 30-110 s)
 #   DRY_RUN=1            Print the sbatch scripts instead of submitting
+#
+# Resubmitting a failed Senior (its seed has no claim yet): move its run dir <obs>/senior_s<seed>_<device>/ aside
+# (export_policy_weights.py expects exactly one trial per run dir), then rerun with
+# EXPERIMENT_NAME=<experiment> JUNIOR_EXPERIMENT=<experiment> OBS_SPACES=<obs> SEEDS=<seed> RL_DEVICES=<device>.
+# The existing Junior is reused without a job, and the new job id is appended to the seed's .jobs file, so it
+# still races the seed's other Seniors.
 
 set -euo pipefail
 
@@ -85,6 +94,7 @@ RL_CPUS="${RL_CPUS:-40}"
 RL_MEM="${RL_MEM:-150G}"
 ROLLOUT_PROCS="${ROLLOUT_PROCS:-2}"
 SBATCH_TIME_IL="${SBATCH_TIME_IL:-01:30:00}"
+RAY_HEALTH_CHECK_FAILURES="${RAY_HEALTH_CHECK_FAILURES:-60}"
 
 declare -A RL_PARTITION=([cpu]="cpu_il,cpu" [gpu]="gpu_h100,gpu_h100_il,gpu_a100_il,gpu_h100_vip1")
 declare -A RL_GRES=([cpu]="" [gpu]="#SBATCH --gres=gpu:1")
@@ -240,6 +250,7 @@ EOF
 #SBATCH --partition=${RL_PARTITION[$device]}
 ${RL_GRES[$device]}
 export RAY_gcs_rpc_server_reconnect_timeout_s=300
+export RAY_health_check_failure_threshold=${RAY_HEALTH_CHECK_FAILURES}
 ${ENV_SETUP}
 set -e
 $(copy_chronics train val test)
@@ -270,7 +281,8 @@ EOF
         done
         if [[ -z "${DRY_RUN:-}" ]]; then
             mkdir -p "${OUT_DIR}/${obs}/eval"
-            echo "${RL_JOBS[*]}" > "${jobs_file}"
+            # Append: a resubmitted Senior must still cancel (and be cancelled by) the seed's earlier Seniors.
+            echo $(cat "${jobs_file}" 2>/dev/null) "${RL_JOBS[*]}" > "${jobs_file}"
         fi
         echo "${obs} s${seed}: seniors ${RL_JOBS[*]} (${RL_DEVICES[*]}, with rollouts)"
     done
