@@ -12,6 +12,7 @@
 # Environment:
 #   N_PROCS       Processes per split (default 4)
 #   CHRONICS_DIR  Directory holding the Grid2Op envs, e.g. a copy on the node-local SSD (default: the run config's)
+#   ROLLOUT_ARGS  Extra imitation_rollout.py arguments, e.g. "--graph-ablation prior" (default none)
 #   LOG_DIR       One log per process: <LOG_DIR>/<agent>_<split>_<t>.log (default <run_dir>/rollout/logs)
 #
 # Exits non-zero if any process failed.
@@ -42,7 +43,7 @@ for split in "$@"; do
         # One thread per process: N_PROCS processes share the job's cores.
         OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python experiments/imitation_rollout.py --run-dir "${RUN_DIR}" \
             --env-split "${split}" --agent "${AGENT}" --task-id "${task}" --n-tasks "${N_PROCS}" \
-            ${CHRONICS_DIR:+--chronics-dir "${CHRONICS_DIR}"} > "${log}" 2>&1 &
+            ${CHRONICS_DIR:+--chronics-dir "${CHRONICS_DIR}"} ${ROLLOUT_ARGS:-} > "${log}" 2>&1 &
         pids+=("$!")
         names+=("${log}")
     done

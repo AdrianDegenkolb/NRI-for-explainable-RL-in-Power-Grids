@@ -529,6 +529,23 @@ class CustomMetricsCallback(DefaultCallbacks):
         custom_metrics["mean_disconnect_count"] = np.mean(custom_metrics.get("disconnect_count", -1))
         custom_metrics["mean_reset_count"] = np.mean(custom_metrics.get("reset_count", -1))
 
+    def _latent_graph_image(self, edge_probs: np.ndarray) -> Optional[np.ndarray]:
+        """Plot of per-pair edge probabilities [E] on the fixed bus graph (CHW uint8), or None if E does not match.
+
+        The plot assumes one node per entry of `node_styles` and all ordered pairs of them. Observation spaces
+        with other or padded node sets (e.g. the substation graph of RAPPO on 36) are skipped.
+        """
+        n = len(self.node_styles)
+        if edge_probs.shape[0] != n * (n - 1):
+            if not getattr(self, "_warned_graph_plot", False):
+                logger.warning(f"Latent graph plot skipped: {edge_probs.shape[0]} pairs, but {n} plotted nodes")
+                self._warned_graph_plot = True
+            return None
+        return _fig_to_chw_uint8(visualize_graph(PlottingArgs(
+            num_nodes=n, node_styles=self.node_styles, latent_edge_probs=edge_probs,
+            powerline_edge_index=self.powerline_edge_index,
+        )))
+
     def on_train_result(
             self,
             *,
@@ -574,27 +591,11 @@ class CustomMetricsCallback(DefaultCallbacks):
                          .get("learner_stats", {}))
         training_iter = result.get("training_iteration", 0)
         if training_iter % self._graph_viz_freq == 0:
-            posterior_mean = learner_stats.get("relation_awareness/posterior_mean")
-            if posterior_mean is not None:
-                result["relation_awareness/latent_graph_mean"] = _fig_to_chw_uint8(
-                    visualize_graph(PlottingArgs(
-                        num_nodes=len(self.node_styles),
-                        node_styles=self.node_styles,
-                        latent_edge_probs=np.array(posterior_mean),
-                        powerline_edge_index=self.powerline_edge_index,
-                    ))
-                )
-
-            posterior_var = learner_stats.get("relation_awareness/posterior_var")
-            if posterior_var is not None:
-                result["relation_awareness/latent_graph_var"] = _fig_to_chw_uint8(
-                    visualize_graph(PlottingArgs(
-                        num_nodes=len(self.node_styles),
-                        node_styles=self.node_styles,
-                        latent_edge_probs=np.array(posterior_var),
-                        powerline_edge_index=self.powerline_edge_index,
-                    ))
-                )
+            for stat, key in (("posterior_mean", "latent_graph_mean"), ("posterior_var", "latent_graph_var")):
+                probs = learner_stats.get(f"relation_awareness/{stat}")
+                image = None if probs is None else self._latent_graph_image(np.array(probs))
+                if image is not None:
+                    result[f"relation_awareness/{key}"] = image
 
         if algorithm.curriculum_training:
             if self.curr_level < len(algorithm.curriculum_threshold) and \

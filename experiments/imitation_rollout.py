@@ -7,6 +7,8 @@ wrote next to `policy_weights.pt` (or experiments/export_policy_weights.py, for 
 With `--top-k K` the policy only ranks: its K best actions and do-nothing are simulated and the
 Tutor's rule picks among them (`imitation.rollout.top_k_chooser`); results go to
 `<run-dir>/rollout_top<K>` by default; K = number of actions reproduces the Tutor. With
+`--graph-ablation mean|prior|shuffle` a RAPPO policy acts greedily with its latent graph replaced
+(`analysis.latent_graphs.graph_ablation`; `mean` needs `--mean-graph`), into `rollout_ablation_<kind>`. With
 `--do-nothing` the agent always plays do-nothing (plus line reconnection) instead; the run
 directory then only provides the env config, and `--out-dir` keeps its episode table apart.
 Chronics come from a split file of the train env, or with `--env-split val|test` are all chronics
@@ -34,7 +36,11 @@ from omegaconf import DictConfig, OmegaConf
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
+import numpy as np
+
 from analysis.episodes import save_episodes
+from analysis.latent_graphs.graph_ablation import ABLATIONS, ablation_chooser
+from analysis.latent_graphs.states import PriorSettings
 from core.rllib_config import build_env_config, register_custom_models
 from grid2op_env.observation_converter import ObservationConverter, make_observation_converter
 from grid2op_env.utils import make_g2op_env
@@ -60,14 +66,37 @@ def select_chronics(env: BaseEnv, cfg: DictConfig, args: argparse.Namespace) -> 
     return all_chronics[args.task_id::args.n_tasks], tag
 
 
+def load_network(cfg: DictConfig, run_dir: Path, converter: ObservationConverter, n_actions: int,
+                 device: torch.device) -> torch.nn.Module:
+    """The network stored in `run_dir` on `device`."""
+    model = build_model(cfg, converter.observation_space, n_actions)
+    model.load_state_dict(torch.load(run_dir / WEIGHTS_FILE, map_location=device))
+    return model.to(device)
+
+
+def load_ablated_policy(cfg: DictConfig, run_dir: Path, converter: ObservationConverter, n_actions: int,
+                        device: torch.device, args: argparse.Namespace) -> ActionChooser:
+    """Greedy chooser of a RAPPO network whose latent graph is replaced (`--graph-ablation`)."""
+    if args.graph_ablation == "mean" and not args.mean_graph:
+        raise SystemExit("--graph-ablation mean needs --mean-graph")
+    mean_q = np.load(args.mean_graph) if args.mean_graph else None
+    model = load_network(cfg, run_dir, converter, n_actions, device)
+    return ablation_chooser(model, device, args.graph_ablation, PriorSettings.from_config(cfg), mean_q)
+
+
+def default_out_dir(run_dir: Path, args: argparse.Namespace) -> Path:
+    """Episode table dir: rollout, rollout_top<K> or rollout_ablation_<kind> inside the run dir."""
+    if args.graph_ablation:
+        return run_dir / f"rollout_ablation_{args.graph_ablation}"
+    return run_dir / ("rollout" if args.top_k is None else f"rollout_top{args.top_k}")
+
+
 def load_policy(
     cfg: DictConfig, run_dir: Path, converter: ObservationConverter, n_actions: int, device: torch.device,
     tutor: Tutor | None = None, top_k: int | None = None,
 ) -> ActionChooser:
     """Chooser of the network stored in `run_dir`: greedy, or `top_k_chooser` if `top_k` is set."""
-    model = build_model(cfg, converter.observation_space, n_actions)
-    model.load_state_dict(torch.load(run_dir / WEIGHTS_FILE, map_location=device))
-    model.to(device)
+    model = load_network(cfg, run_dir, converter, n_actions, device)
     if top_k is None:
         return greedy_chooser(model, device)
     return top_k_chooser(model, device, tutor, top_k)
@@ -91,7 +120,10 @@ def main(args: argparse.Namespace) -> None:
         else:
             converter = make_observation_converter(GymEnv(env, with_forecast=True), env_config, backend=env.backend)
             tutor = Tutor(env, actions, line_reco=env_config["line_reco"], margin=DO_NOTHING_MARGIN)
-            chooser = load_policy(cfg, run_dir, converter, len(actions), device, tutor, args.top_k)
+            if args.graph_ablation:
+                chooser = load_ablated_policy(cfg, run_dir, converter, len(actions), device, args)
+            else:
+                chooser = load_policy(cfg, run_dir, converter, len(actions), device, tutor, args.top_k)
         episodes = evaluate_policy(
             env, converter, chooser, actions, chronics, agent=args.agent, base_seed=args.seed,
             rho_threshold=env_config["rho_threshold"], line_reco=env_config["line_reco"],
@@ -99,8 +131,7 @@ def main(args: argparse.Namespace) -> None:
     finally:
         env.close()
 
-    default_dir = run_dir / ("rollout" if args.top_k is None else f"rollout_top{args.top_k}")
-    out = Path(args.out_dir or default_dir) / f"episodes_{tag}_{args.task_id:03d}.csv"
+    out = Path(args.out_dir or default_out_dir(run_dir, args)) / f"episodes_{tag}_{args.task_id:03d}.csv"
     save_episodes(episodes, out)
     print(f"Wrote {len(episodes)} episodes ({int(episodes['survived'].sum())} survived) to {out}")
 
@@ -124,6 +155,10 @@ def build_parser() -> argparse.ArgumentParser:
                              "among them, instead of the argmax")
     parser.add_argument("--out-dir", default=None,
                         help="Directory of the episode table; default <run-dir>/rollout (rollout_top<K> with --top-k)")
+    parser.add_argument("--graph-ablation", default=None, choices=ABLATIONS,
+                        help="RAPPO only: replace the latent graph by the mean graph, the prior or shuffled latent pairs")
+    parser.add_argument("--mean-graph", default=None,
+                        help="Mean graph [E] (.npy) for --graph-ablation mean (experiments/rappo36_analysis.py)")
     parser.add_argument("--seed", type=int, default=42, help="Base seed; must equal the Tutor's for paired comparison")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--chronics-dir", default=None,

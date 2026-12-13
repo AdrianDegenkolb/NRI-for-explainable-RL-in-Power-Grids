@@ -21,6 +21,16 @@ SENIOR_TAGS = {
     "train_survival": "ray/tune/custom_metrics/grid2op_end_mean",
     "eval_survival": "ray/tune/evaluation/custom_metrics/grid2op_end_mean",
 }
+# RAPPO Seniors additionally log the latent-graph KL terms (unweighted means per pair) and the constant beta / tau.
+RAPPO_SENIOR_TAGS = {
+    **SENIOR_TAGS,
+    "graph_kl_loss": LEARNER + "relation_awareness/kl_loss",
+    "kl_line": LEARNER + "relation_awareness/kl_graph_edges",
+    "kl_latent": LEARNER + "relation_awareness/kl_latent_edges",
+    "beta_line": LEARNER + "relation_awareness/current_beta",
+    "beta_latent": LEARNER + "relation_awareness/current_beta_non_graph",
+    "tau": LEARNER + "relation_awareness/current_tau",
+}
 
 
 def load_scalars(trial_dir: Path, tags: dict[str, str]) -> pd.DataFrame:

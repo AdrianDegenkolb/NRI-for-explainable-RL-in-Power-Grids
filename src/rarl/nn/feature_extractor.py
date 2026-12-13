@@ -13,7 +13,7 @@ of real nodes, for the KL loss.
 """
 
 import time
-from typing import Literal, Optional, Tuple, get_args
+from typing import Callable, Literal, Optional, Tuple, get_args
 
 import torch
 import torch.nn.functional as F
@@ -31,6 +31,10 @@ from ..graph import fully_connected_edge_index_batched
 #   "round":  the most probable edge type of the posterior (evaluation, rollouts, graph recordings)
 #   "soft":   the posterior itself (integrated gradients)
 GraphMode = Literal["sample", "round", "soft"]
+
+# Replaces the encoder's edge-type probabilities before the graph mode applies (analyses: mean graph, prior,
+# shuffled pairs, integrated-gradient paths): (posterior [B, E, K], pair_mask [B, E]) -> probabilities [B, E, K].
+GraphTransform = Callable[[Tensor, Tensor], Tensor]
 
 
 def one_hot_argmax(probs: Tensor) -> Tensor:
@@ -135,6 +139,7 @@ class RAFeatureExtractor(nn.Module):
         self.top_k_budget = top_k_budget
         self.graph_mode: GraphMode = "sample"
         self.last_pair_mask: Optional[Tensor] = None
+        self.graph_transform: Optional[GraphTransform] = None
         self._sparsification_stats: dict = {}
         self._timings: dict[str, float] = {}
 
@@ -147,6 +152,21 @@ class RAFeatureExtractor(nn.Module):
         if mode not in get_args(GraphMode):
             raise ValueError(f"Unknown graph mode {mode!r}, expected one of {get_args(GraphMode)}")
         self.graph_mode = mode
+
+    def set_graph_transform(self, transform: Optional[GraphTransform]) -> None:
+        """Replace the encoder's edge-type probabilities in the following forward passes (None = off).
+
+        The graph mode still applies to the replacement: "round" takes its most probable type, "soft" uses it as
+        is (gradients flow into tensors the transform returns), "sample" draws hard samples from it.
+        """
+        self.graph_transform = transform
+
+    def _transformed_weights(self, posterior: Tensor, pair_mask: Tensor, num_graphs: int) -> Tensor:
+        """Edge weights [B*E, K] of the graph transform's probabilities (see ``set_graph_transform``)."""
+        K = posterior.shape[-1]
+        probs = self.graph_transform(posterior.view(num_graphs, -1, K), pair_mask.view(num_graphs, -1))
+        probs = probs.reshape(-1, K)
+        return self.edge_weights(torch.log(probs.clamp_min(1e-12)), probs)
 
     def edge_weights(self, logits: Tensor, posterior: Tensor) -> Tensor:
         """Edge-type weights [E, K] for RAGNN according to ``graph_mode``."""
@@ -181,8 +201,8 @@ class RAFeatureExtractor(nn.Module):
             Defaults to all ordered pairs of slots (order of ``rarl.graph.fully_connected_edge_index``).
         :param node_mask: Real nodes [B*N] (bool). None = all real.
         :param node_substations: Substation(s) of every slot [B*N, 2], -1 = none (substation readout only).
-        :param edge_weight_override: Edge-type weights [B*E, K] used instead of the encoder's (e.g. a mean graph,
-            the prior or interpolated graphs for integrated gradients). The posterior is still returned.
+        :param edge_weight_override: Edge-type weights [B*E, K] used as they are instead of the encoder's (takes
+            precedence over ``graph_transform``). The posterior is still returned.
         :return:
             - ``embeddings``: Graph-level features [B, x_out_dim] or [B, n_sub * x_out_dim].
             - ``batched_posterior``: Soft edge-type posterior [B, E, K] over all pairs (``last_pair_mask``
@@ -205,9 +225,14 @@ class RAFeatureExtractor(nn.Module):
         self._timings["encoder_ms"] = (time.perf_counter() - t0) * 1000
 
         posterior: Tensor = F.softmax(logits, dim=-1)  # [B*E, K]
-        weights = edge_weight_override if edge_weight_override is not None else self.edge_weights(logits, posterior)
         pair_mask = (torch.ones(edge_set.shape[1], dtype=torch.bool, device=x.device) if node_mask is None
                      else node_mask[edge_set[0]] & node_mask[edge_set[1]])
+        if edge_weight_override is not None:
+            weights = edge_weight_override
+        elif self.graph_transform is not None:
+            weights = self._transformed_weights(posterior, pair_mask, num_graphs)
+        else:
+            weights = self.edge_weights(logits, posterior)
 
         # --- Edges for RAGNN: optional top-K, then only pairs of real nodes (and present edges if allowed) ---
         gnn_edge_set, gnn_weights = self._sparsify(posterior, weights, edge_set, num_graphs, BxN // num_graphs)

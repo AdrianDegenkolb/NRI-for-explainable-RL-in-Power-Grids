@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 from core.utils import getl
 from grid2op_env.observation_converter import NODES, EDGE_INDEX, EDGE_MASK, NODE_MASK, NODE_SUBSTATIONS
 from rarl import RAFeatureExtractor
-from rarl.nn.feature_extractor import GraphMode
+from rarl.nn.feature_extractor import GraphMode, GraphTransform
 from rarl.prior import resolve_node_mask
 from rarl_rllib.model import RARLModel
 from rarl_rllib.common import assert_graph_obs_space_and_get_x_dim
@@ -210,6 +210,10 @@ class RAActorCriticModel(TorchModelV2, RARLModel):
     def set_graph_mode(self, mode: GraphMode) -> None:
         """Select how the encoder's logits become edge weights (see ``GraphMode``)."""
         self.ragnn.set_graph_mode(mode)
+
+    def set_graph_transform(self, transform: Optional[GraphTransform]) -> None:
+        """Replace the encoder's edge probabilities in later forward passes (see ``RAFeatureExtractor``)."""
+        self.ragnn.set_graph_transform(transform)
 
     def get_pair_mask(self) -> Tensor:
         """Pairs of real nodes [B, E] of the most recent forward pass."""

@@ -159,6 +159,12 @@ Hydra Config
   The Junior adds the KL term and anneals tau (`src/imitation/graph_regularization.py`); only epochs after annealing
   count for selection and pruning (history column `selectable`). Seniors get the Junior's `relation_awareness` values
   and keep tau and both betas constant. Compute: `slurm/unicluster/benchmark_rappo36.sh`.
+  Analysis (`slurm/unicluster/rappo36_analysis.sh <experiment>` → `experiments/rappo36_analysis.py`, package
+  `src/analysis/latent_graphs/`): fixed Tutor val/test state sets (prior, covariates), recordings of every Junior,
+  Senior, untrained network and the Substation GNN Seniors, IG and graph ablations via the graph transform hook
+  (`RAFeatureExtractor.set_graph_transform`: replaces the edge probabilities, the graph mode still applies), plus
+  ablation rollouts (`imitation_rollout.py --graph-ablation`). Tables in `analysis.latent_graphs.results`, notebook
+  `experiments/rappo36_results.ipynb`; the variance bootstrap weights states instead of copying arrays.
   Results per pipeline step: `results/teacher/`, `results/tutor/` (Tutor runs, `<run>/experience` + `summary`),
   `results/junior/` (pretraining, HPO studies, rollouts), `results/senior/` (PPO fine-tuning + val/test rollouts).
   Notebooks: `experiments/{teacher,tutor,junior,senior}_results.ipynb`.
