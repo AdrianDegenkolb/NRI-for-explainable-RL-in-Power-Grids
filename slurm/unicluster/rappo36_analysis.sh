@@ -23,6 +23,9 @@
 #   SBATCH_TIME        Walltime of the analysis job (default 12:00:00)
 #   SBATCH_TIME_ROLLOUT  Walltime of the rollout job (default 12:00:00)
 #   G2OP_ENV           Grid2Op env (default l2rpn_wcci_2020)
+#   SEEDS              Senior seeds of the ablation rollouts (default "0 1 2 3 4")
+#   AFTER_JOBS         Job ids (space- or comma-separated) that must finish successfully first, e.g. the running
+#                      Seniors: the analysis then waits for them (afterok). Default: start now.
 #   DRY_RUN=1          Print the sbatch scripts instead of submitting
 
 set -euo pipefail
@@ -42,8 +45,10 @@ G2OP_ENV="${G2OP_ENV:-l2rpn_wcci_2020}"
 LOG_DIR="${EXP_DIR}/latent_graphs/logs"
 ABLATIONS=(mean prior shuffle)
 
-if [[ ! -d "${EXP_DIR}/eval" ]]; then
-    echo "No exported Seniors in ${EXP_DIR}/eval" >&2
+SEEDS=(${SEEDS:-0 1 2 3 4})
+AFTER_JOBS="$(echo "${AFTER_JOBS:-}" | tr ', ' '::' | sed 's/::*/:/g; s/^://; s/:$//')"
+if [[ -z "${AFTER_JOBS}" && ! -d "${EXP_DIR}/eval" ]]; then
+    echo "No exported Seniors in ${EXP_DIR}/eval (or set AFTER_JOBS to wait for them)" >&2
     exit 1
 fi
 if [[ -n "${GNN_DIR}" && ! -d "${GNN_DIR}/eval" ]]; then
@@ -77,7 +82,7 @@ submit() {
     sbatch --parsable ${dependency:+--dependency=afterok:${dependency}} <<< "${script}"
 }
 
-ANALYSIS_JOB=$(submit "" <<EOF
+ANALYSIS_JOB=$(submit "${AFTER_JOBS}" <<EOF
 #!/bin/bash -l
 #SBATCH --export=NIL
 #SBATCH --job-name=rappo36_analysis
@@ -99,9 +104,9 @@ EOF
 echo "Analysis: ${ANALYSIS_JOB}"
 
 ROLLOUT_LINES=""
-for senior in "${EXP_DIR}"/eval/senior_s*/; do
-    senior="${senior%/}"
-    name="$(basename "${senior}")"
+for seed in "${SEEDS[@]}"; do
+    name="senior_s${seed}"
+    senior="${EXP_DIR}/eval/${name}"
     for kind in "${ABLATIONS[@]}"; do
         ROLLOUT_LINES+="ROLLOUT_ARGS=\"--graph-ablation ${kind} --mean-graph ${EXP_DIR}/latent_graphs/mean_graphs/${name}.npy\" \\
     LOG_DIR=${LOG_DIR}/rollouts N_PROCS=${ROLLOUT_PROCS} CHRONICS_DIR=\$TMPDIR/data_grid2op \\
