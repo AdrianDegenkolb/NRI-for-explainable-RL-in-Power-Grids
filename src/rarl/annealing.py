@@ -45,6 +45,22 @@ def cosine_decay_schedule(
     return end_val + (start_val - end_val) * cosine_factor
 
 
+def cosine_anneal(current_step: int, total_steps: int, start_val: float, end_val: float) -> float:
+    """
+    Cosine decay from *start_val* to *end_val* over *total_steps*, then hold *end_val* (no hold phase at the start).
+
+    :param current_step: Current step (e.g. gradient steps of the Junior).
+    :param total_steps: Steps of the decay; <= 0 gives *end_val* immediately.
+    :param start_val: Value at step 0.
+    :param end_val: Value from *total_steps* on.
+    :return: Annealed value at *current_step*.
+    """
+    if total_steps <= 0 or current_step >= total_steps:
+        return end_val
+    cosine_factor = 0.5 * (1.0 + math.cos(math.pi * current_step / total_steps))
+    return end_val + (start_val - end_val) * cosine_factor
+
+
 class AnnealingState:
     """
     Stateful wrapper around :func:`cosine_decay_schedule`.

@@ -27,7 +27,7 @@ from algorithms.custom_sac import CustomSAC
 from algorithms.optuna_search import MyOptunaSearch
 from core.constants import RL_POLICY, Style
 from core.loading import load_config, preprocess_config, load_rllib_agent
-from core.utils import delete_nested_key
+from core.utils import delete_nested_key, set_nested_key
 from rarl_rllib.callback import TuneCallback
 
 # Configure logging
@@ -112,7 +112,7 @@ def _run_post_training_analysis(
     """Load the best checkpoint and run the full post-training analysis suite."""
     from rarl_rllib.model import RARLModel
     from analysis.post_training.runner import PostTrainingRunner
-    from analysis.post_training.analyzers import SurvivalAnalyzer, CongestionProfileAnalyzer, TopologyActionAnalyzer
+    from analysis.post_training.analyzers import SurvivalAnalyzer, CongestionProfileAnalyzer, TopologyActionAnalyzer, TopologyVariabilityAnalyzer
     from analysis.post_training.analyzers.h1_coupling import H1ElectricalCouplingAnalyzer
     from analysis.post_training.analyzers.h2_coupling import H2RiskCouplingAnalyzer
     from analysis.post_training.analyzers.h3_coupling import H3ActionEffectAnalyzer
@@ -136,6 +136,7 @@ def _run_post_training_analysis(
         SurvivalAnalyzer(),
         CongestionProfileAnalyzer(env_name=test_env_name),
         TopologyActionAnalyzer(env_name=test_env_name),
+        TopologyVariabilityAnalyzer(),
     ]
     if has_encoder:
         analyzers += [
@@ -155,6 +156,37 @@ def _run_post_training_analysis(
     logger.info("Analysis complete. Results in: %s", out_dir)
 
 
+def _inject_search_space(rllib_cfg: dict[str, Any], search_space: dict) -> None:
+    """Inject Optuna search space entries into the RLLib config as Ray Tune samplers.
+
+    Reads the declarative search space from the optimization config and writes
+    tune.uniform / tune.loguniform / tune.randint / tune.choice samplers into
+    the corresponding nested positions of rllib_cfg.  Keys use '/' as a path
+    separator (e.g. 'model/custom_model_config/encoder/hidden_dim').
+
+    Args:
+        rllib_cfg:    The assembled RLLib config dict (mutated in-place).
+        search_space: Dict mapping '/'-separated key paths to spec dicts with
+                      keys 'type' ('float'|'int'|'categorical'), and either
+                      'low'+'high' (+ optional 'log': true) or 'choices'.
+    """
+    from ray import tune as ray_tune
+
+    _TYPE_BUILDERS = {
+        "float": lambda s: ray_tune.loguniform(s["low"], s["high"]) if s.get("log") else ray_tune.uniform(s["low"], s["high"]),
+        "int": lambda s: ray_tune.randint(s["low"], s["high"]),
+        "categorical": lambda s: ray_tune.choice(list(s["choices"])),
+    }
+
+    for path, spec in search_space.items():
+        kind = spec.get("type")
+        builder = _TYPE_BUILDERS.get(kind)
+        if builder is None:
+            raise ValueError(f"Unknown search space type '{kind}' for key '{path}'. Use float, int, or categorical.")
+        set_nested_key(rllib_cfg, path, builder(spec))
+        logger.info(f"HPO search space: {path} = {spec}")
+
+
 def run_training(rllib_cfg: dict[str, Any], cfg: DictConfig) -> ResultGrid:
     """Run RLLib PPO training driven by the Hydra config.
 
@@ -171,6 +203,9 @@ def run_training(rllib_cfg: dict[str, Any], cfg: DictConfig) -> ResultGrid:
     algo = None
     asha = None
     if opt.enable:
+        search_space = OmegaConf.to_container(opt.search_space, resolve=True)
+        _inject_search_space(rllib_cfg, search_space)
+
         algo = MyOptunaSearch(
             metric=opt.score_metric,
             mode=opt.mode,
@@ -265,23 +300,28 @@ def run_training(rllib_cfg: dict[str, Any], cfg: DictConfig) -> ResultGrid:
     # --- Print checkpoint summary for each trial ---
     for i, result in enumerate(result_grid):
         if not result.error:
+            # Evaluation metrics of every kept checkpoint. On an iteration without evaluation RLlib repeats the
+            # last evaluation's results, so `training_iteration` tells whether they belong to these weights.
             checkpoints_to_json = {
                 os.path.basename(checkpoint.path): {
-                    k: v for k, v in metrics.get('evaluation', {}).get('custom_metrics', {}).items()
-                    if not isinstance(v, list)
+                    **{k: v for k, v in metrics.get('evaluation', {}).get('custom_metrics', {}).items()
+                       if not isinstance(v, list)},
+                    "training_iteration": metrics.get("training_iteration"),
+                    "timesteps_total": metrics.get("timesteps_total"),
                 }
                 for checkpoint, metrics in result.best_checkpoints
             }
             with open(os.path.join(result.path, "checkpoint_results.json"), "w") as f:
-                json.dump(checkpoints_to_json, f)
+                # Custom metrics can be numpy scalars, which json can't serialize.
+                json.dump(checkpoints_to_json, f, default=lambda v: v.item() if hasattr(v, "item") else str(v))
             try:
                 eval_metrics = result.metrics.get('evaluation', {}).get('custom_metrics', {})
                 if eval_metrics:
                     print(
                         Style.BOLD + f" *---- Trial {i} finished successfully ---*\n" + Style.END +
                         tabulate(
-                            [[k] + list(v.values()) for k, v in checkpoints_to_json.items() if v],
-                            headers=['checkpoint'] + list(eval_metrics.keys()),
+                            [[k] + list(v.values()) for k, v in checkpoints_to_json.items()],
+                            headers=['checkpoint'] + list(next(iter(checkpoints_to_json.values())).keys()),
                             tablefmt='rounded_grid',
                         )
                     )
@@ -432,6 +472,26 @@ def print_details(rllib_cfg: Dict[str, Any]) -> None:
     logger.info(f'Chronics are cached:        {rllib_cfg["env_config"].get("use_chronics_cache", False)}')
 
 
+def _slurm_ray_resources() -> dict[str, int]:
+    """
+    ray.init arguments that limit Ray to the SLURM allocation; empty outside SLURM.
+
+    Without them Ray sizes itself for the whole node (e.g. 192 CPUs and a 200 GB object store
+    in a job with 8 CPUs and 64 GB), which slows ray.init down from ~7 s to ~60 s and lets the
+    object store outgrow the job's memory limit. GPUs need no limit: Ray reads CUDA_VISIBLE_DEVICES.
+    """
+    resources = {}
+    cpus = os.environ.get("SLURM_CPUS_PER_TASK") or os.environ.get("SLURM_CPUS_ON_NODE")
+    if cpus:
+        resources["num_cpus"] = int(cpus)
+    mem_mb = os.environ.get("SLURM_MEM_PER_NODE")
+    if not mem_mb and os.environ.get("SLURM_MEM_PER_CPU") and cpus:
+        mem_mb = int(os.environ["SLURM_MEM_PER_CPU"]) * int(cpus)
+    if mem_mb:
+        resources["object_store_memory"] = int(int(mem_mb) * 1024 ** 2 * 0.3)  # Ray's default share
+    return resources
+
+
 def _setup_ray(exp):
     # --- Init Ray ---
     os.environ["RAY_DEDUP_LOGS"] = "0"
@@ -441,6 +501,8 @@ def _setup_ray(exp):
     os.environ["WANDB_SILENT"] = "true"
     os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
     os.environ["PYTHONWARNINGS"] = "ignore:Could not parse CUBLAS_WORKSPACE_CONFIG:UserWarning"
-    ray.init(local_mode=exp.ray_local_mode)
+    ray.init(local_mode=exp.ray_local_mode, **_slurm_ray_resources())
     logger.info(f"Ray initialized in {'local' if exp.ray_local_mode else 'cluster'} mode.")
-    logger.info(f"Ray sees GPUs: {ray.available_resources().get('GPU', 0)}")
+    available = ray.available_resources()
+    logger.info(f"Ray sees CPUs: {available.get('CPU', 0)}, GPUs: {available.get('GPU', 0)}, "
+                f"object store: {available.get('object_store_memory', 0) / 1024 ** 3:.1f} GiB")

@@ -28,13 +28,12 @@ Designed to be composed with other RLlib callbacks::
 """
 import logging
 import time
-import torch
-from typing import Dict, Optional, List, Any, Tuple
+from typing import Dict, Optional, List, Any
 
 import grid2op
 import numpy as np
+import torch
 from matplotlib.backends.backend_agg import FigureCanvasAgg
-from numpy._typing import NDArray
 from ray._private.dict import unflattened_lookup
 from ray.rllib import RolloutWorker, BaseEnv, Policy
 from ray.rllib.algorithms.algorithm import Algorithm
@@ -48,12 +47,11 @@ from ray.tune.experimental.output import (
     _current_best_trial,
 )
 from tabulate import tabulate
-from torch.utils.data import Dataset
 
 from core.constants import RL_POLICY, HIGH_LEVEL_AGENT
 from core.pretraining import Pretrainer
+from core.utils import getl
 from grid2op_env.observation_converter import GraphObservationConverter
-from rarl import GraphormerNRIEncoder
 from rarl.annealing import AnnealingState
 from visualization import PlottingArgs, visualize_graph, get_node_styles
 
@@ -84,7 +82,7 @@ class AnnealingCallback(DefaultCallbacks):
         super().on_algorithm_init(algorithm=algorithm, **kwargs)
         policy = _get_policy(algorithm)
         if policy is None or not hasattr(policy, "current_beta_graph"):
-            logger.warning("Algorithm does not support annealing (Policy unknown or no annealable parameters found")
+            logger.info("Algorithm does not support annealing (Policy unknown or no annealable parameters found")
             return
 
         ra_cfg = policy.config.get("relation_awareness", {})
@@ -98,15 +96,15 @@ class AnnealingCallback(DefaultCallbacks):
             logger.warning(f"Total duration cannot be determined from the config. Using default of {total}.")
 
         self._state = AnnealingState(
-            beta_start=loss_cfg.get("beta_graph_edges_start", 0.0),
-            beta_end=loss_cfg.get("beta_graph_edges_end", loss_cfg.get("beta", 1.0)),
-            beta_non_graph_start=loss_cfg.get("beta_non_graph_edges_start", 0.0),
-            beta_non_graph_end=loss_cfg.get("beta_non_graph_edges_end", loss_cfg.get("beta", 1.0)),
-            tau_start=sampling_cfg.get("tau_start", 2.0),
-            tau_end=sampling_cfg.get("tau_end", sampling_cfg.get("temperature", 1.0)),
+            beta_start=getl(loss_cfg, "beta_graph_edges_start", 0.0),
+            beta_end=getl(loss_cfg, "beta_graph_edges_end", 1.0),
+            beta_non_graph_start=getl(loss_cfg, "beta_non_graph_edges_start", 0.0),
+            beta_non_graph_end=getl(loss_cfg, "beta_non_graph_edges_end", 1.0),
+            tau_start=getl(sampling_cfg, "tau_start", 2.0),
+            tau_end=getl(sampling_cfg, "tau_end", 1.0),
             total_steps=total,
-            beta_anneal_steps=loss_cfg.get("beta_anneal_timesteps", total),
-            tau_anneal_steps=sampling_cfg.get("tau_anneal_timesteps", total),
+            beta_anneal_steps=getl(loss_cfg, "beta_anneal_timesteps", None) or total,
+            tau_anneal_steps=getl(sampling_cfg, "tau_anneal_timesteps", None) or total,
         )
 
         # Set initial values on all workers
@@ -187,13 +185,12 @@ class PretrainingCallback(DefaultCallbacks):
 
         ra_cfg = policy.config.get("relation_awareness", {})
         pretrain_cfg = ra_cfg.get("pretraining", {})
-        num_epochs = pretrain_cfg.get("num_epochs", 0)
+        num_epochs = getl(pretrain_cfg, "num_epochs", 0)
         if num_epochs == 0:
             logger.info("PretrainingCallback: num_epochs=0, skipping.")
             return
 
-        num_observations = pretrain_cfg.get("num_observations", 100)
-        lr = pretrain_cfg.get("lr", 1e-3)
+        num_observations = getl(pretrain_cfg, "num_observations", 100)
         prior_cfg = ra_cfg.get("prior", {})
         loss_cfg = ra_cfg.get("loss", {})
         latent_cfg = ra_cfg.get("latent_space", {})
@@ -201,12 +198,12 @@ class PretrainingCallback(DefaultCallbacks):
 
         pretrainer = Pretrainer(
             env_config=algorithm.config.env_config,
-            prior_prob_for_graph_edge=prior_cfg.get("prior_prob_for_graph_edge", 0.9),
-            temperature=prior_cfg.get("temperature", 0.5),
-            num_edge_types=latent_cfg.get("num_edge_types", 2),
-            beta=loss_cfg.get("beta_graph_edges_end", loss_cfg.get("beta_graph_edges", 1.0)),
-            beta_non_graph=loss_cfg.get("beta_non_graph_edges_end", loss_cfg.get("beta_non_graph_edges", 1.0)),
-            lr=lr,
+            prior_prob_for_graph_edge=getl(prior_cfg, "prior_prob_for_graph_edge", 0.9),
+            temperature=getl(prior_cfg, "temperature", 0.5),
+            num_edge_types=getl(latent_cfg, "num_edge_types", 2),
+            beta=getl(loss_cfg, "beta_graph_edges_end", 1.0),
+            beta_non_graph=getl(loss_cfg, "beta_non_graph_edges_end", 1.0),
+            lr=getl(pretrain_cfg, "lr", 1e-3),
             device=device,
             verbose=True,
         )
@@ -225,6 +222,137 @@ class PretrainingCallback(DefaultCallbacks):
         if algorithm.workers.num_remote_workers() > 0:
             algorithm.workers.sync_weights(policies=[RL_POLICY])
             logger.info("PretrainingCallback: synced pretrained weights to remote workers.")
+
+
+def _policy_models(policy: Policy) -> list[torch.nn.Module]:
+    """The policy's model plus its per-GPU tower copies, which are what actually gets trained on GPU."""
+    models = [policy.model]
+    models += [m for m in getattr(policy, "model_gpu_towers", []) if m is not policy.model]
+    return models
+
+
+def is_value_parameter(name: str) -> bool:
+    """Whether a model parameter belongs to the value head.
+
+    RLlib's FullyConnectedNetwork names it `_value_branch[_separate]`, its ComplexInputNetwork (the default
+    model for Dict observations, e.g. the flat MLP) `value_layer`.
+    """
+    return "_value_branch" in name or name.startswith("value_layer")
+
+
+def set_policy_trainable(policy: Policy, trainable: bool, freeze_batch_norm: bool = False) -> None:
+    """Freeze (or unfreeze) every parameter except the value branch.
+
+    Frozen parameters get no gradient, so PPO's optimizer leaves them unchanged while the value
+    branch keeps learning. The shared feature network (GNN) is frozen too: its features feed the
+    policy logits, so training it on the value loss alone would change the policy. Its BatchNorm
+    layers stay in eval mode while frozen (`set_batch_norm_frozen`), and also after unfreezing if
+    `freeze_batch_norm` is set.
+    """
+    for model in _policy_models(policy):
+        for name, param in model.named_parameters():
+            param.requires_grad = trainable or is_value_parameter(name)
+        set_batch_norm_frozen(model, not trainable or freeze_batch_norm)
+
+
+def _to_eval_mode(module: torch.nn.Module, inputs: tuple) -> None:
+    """Forward pre-hook: run the module in eval mode, whatever mode RLlib set."""
+    module.eval()
+
+
+def set_batch_norm_frozen(model: torch.nn.Module, frozen: bool) -> None:
+    """Keep every BatchNorm outside the value branch in eval mode while the policy is frozen.
+
+    RLlib switches the model to train mode for every update. A frozen BatchNorm would then normalize
+    with batch statistics and keep updating its running statistics, which the sampling workers use
+    (eval mode): the policy would drift during the critic warm-up, and the critic would learn on
+    other features than the sampled ones. A forward pre-hook switches the layer back to eval mode;
+    unfreezing removes it, and RLlib's next `model.train()` restores train mode.
+    """
+    for name, module in model.named_modules():
+        if not isinstance(module, torch.nn.modules.batchnorm._BatchNorm) or is_value_parameter(name):
+            continue
+        hook = getattr(module, "_frozen_eval_hook", None)
+        if frozen and hook is None:
+            module._frozen_eval_hook = module.register_forward_pre_hook(_to_eval_mode)
+        elif not frozen and hook is not None:
+            hook.remove()
+            del module._frozen_eval_hook
+
+
+class ImitationInitCallback(DefaultCallbacks):
+    """
+    Starts RL from imitation-pretrained policy weights (experiments/pretrain_policy.py).
+
+    Reads ``policy.config["imitation"]``:
+      - ``weights_path``:        state_dict of the RL_POLICY model; null = do nothing.
+      - ``critic_warmup_iters``: for the first N training iterations only the value branch is
+        trained, so PPO's policy updates are not driven by a random critic's advantages.
+      - ``freeze_batch_norm``:   keep the BatchNorm layers outside the value branch in eval mode
+        for the whole run, with or without pretrained weights. RLlib samples in eval mode but
+        computes the PPO loss in train mode; with batch statistics the two are different policies,
+        which distorts PPO's probability ratio and KL. Scale and shift stay trainable.
+
+    Weights are loaded strictly: a model built from a different config fails loudly instead of
+    silently training from partly random weights. When restoring a checkpoint, RLlib loads the
+    checkpoint after this hook, so the pretrained weights do not overwrite trained ones.
+    """
+
+    def on_algorithm_init(self, *, algorithm: Algorithm, **kwargs) -> None:
+        super().on_algorithm_init(algorithm=algorithm, **kwargs)
+        policy = _get_policy(algorithm)
+        cfg = (policy.config.get("imitation") or {}) if policy is not None else {}
+        self._freeze_batch_norm = bool(cfg.get("freeze_batch_norm", False))
+        if self._freeze_batch_norm:
+            for model in _policy_models(policy):
+                set_batch_norm_frozen(model, True)
+            logger.info("ImitationInitCallback: BatchNorm layers stay in eval mode for the whole run")
+        weights_path = cfg.get("weights_path")
+        if not weights_path:
+            return
+
+        device = next(policy.model.parameters()).device
+        state_dict = torch.load(weights_path, map_location=device)
+        for model in _policy_models(policy):
+            model.load_state_dict(state_dict)
+        logger.info(f"ImitationInitCallback: loaded pretrained policy weights from {weights_path}")
+
+        self._warmup_iters = int(cfg.get("critic_warmup_iters", 0))
+        if self._warmup_iters > 0:
+            set_policy_trainable(policy, False)
+            logger.info(f"ImitationInitCallback: critic warm-up, only the value branch trains for {self._warmup_iters} iterations")
+        if algorithm.workers.num_remote_workers() > 0:
+            algorithm.workers.sync_weights(policies=[RL_POLICY])
+
+    def on_train_result(self, *, algorithm: Algorithm, result: dict, **kwargs) -> None:
+        super().on_train_result(algorithm=algorithm, result=result, **kwargs)
+        warmup = getattr(self, "_warmup_iters", 0)
+        if warmup > 0 and result.get("training_iteration", 0) >= warmup:
+            set_policy_trainable(_get_policy(algorithm), True, freeze_batch_norm=self._freeze_batch_norm)
+            self._warmup_iters = 0
+            logger.info("ImitationInitCallback: critic warm-up done, training the full policy")
+
+
+def _round_latent_graphs(worker: RolloutWorker) -> None:
+    """Switch the RL policy's relation-aware model (if any) on this worker to rounded latent graphs."""
+    policy = worker.policy_map.get(RL_POLICY) or worker.policy_map.get(_POLICY_ID)
+    if policy is not None and hasattr(policy.model, "set_graph_mode"):
+        policy.model.set_graph_mode("round")
+
+
+class GraphModeCallback(DefaultCallbacks):
+    """
+    Evaluation workers of relation-aware policies (RAPPO) use the rounded posterior instead of Gumbel samples,
+    so evaluation, like the post-training rollouts, acts on deterministic latent graphs. Rollout workers and
+    the PPO loss keep sampling (the model's default graph mode). No-op for other models.
+
+    Set before every evaluation, so recreated evaluation workers are covered too.
+    """
+
+    def on_evaluate_start(self, *, algorithm: Algorithm, **kwargs) -> None:
+        super().on_evaluate_start(algorithm=algorithm, **kwargs)
+        if algorithm.evaluation_workers is not None:
+            algorithm.evaluation_workers.foreach_worker(_round_latent_graphs, local_worker=True)
 
 
 class TuneCallback(TuneReporterBase):
@@ -401,6 +529,23 @@ class CustomMetricsCallback(DefaultCallbacks):
         custom_metrics["mean_disconnect_count"] = np.mean(custom_metrics.get("disconnect_count", -1))
         custom_metrics["mean_reset_count"] = np.mean(custom_metrics.get("reset_count", -1))
 
+    def _latent_graph_image(self, edge_probs: np.ndarray) -> Optional[np.ndarray]:
+        """Plot of per-pair edge probabilities [E] on the fixed bus graph (CHW uint8), or None if E does not match.
+
+        The plot assumes one node per entry of `node_styles` and all ordered pairs of them. Observation spaces
+        with other or padded node sets (e.g. the substation graph of RAPPO on 36) are skipped.
+        """
+        n = len(self.node_styles)
+        if edge_probs.shape[0] != n * (n - 1):
+            if not getattr(self, "_warned_graph_plot", False):
+                logger.warning(f"Latent graph plot skipped: {edge_probs.shape[0]} pairs, but {n} plotted nodes")
+                self._warned_graph_plot = True
+            return None
+        return _fig_to_chw_uint8(visualize_graph(PlottingArgs(
+            num_nodes=n, node_styles=self.node_styles, latent_edge_probs=edge_probs,
+            powerline_edge_index=self.powerline_edge_index,
+        )))
+
     def on_train_result(
             self,
             *,
@@ -446,27 +591,11 @@ class CustomMetricsCallback(DefaultCallbacks):
                          .get("learner_stats", {}))
         training_iter = result.get("training_iteration", 0)
         if training_iter % self._graph_viz_freq == 0:
-            posterior_mean = learner_stats.get("relation_awareness/posterior_mean")
-            if posterior_mean is not None:
-                result["relation_awareness/latent_graph_mean"] = _fig_to_chw_uint8(
-                    visualize_graph(PlottingArgs(
-                        num_nodes=len(self.node_styles),
-                        node_styles=self.node_styles,
-                        latent_edge_probs=np.array(posterior_mean),
-                        powerline_edge_index=self.powerline_edge_index,
-                    ))
-                )
-
-            posterior_var = learner_stats.get("relation_awareness/posterior_var")
-            if posterior_var is not None:
-                result["relation_awareness/latent_graph_var"] = _fig_to_chw_uint8(
-                    visualize_graph(PlottingArgs(
-                        num_nodes=len(self.node_styles),
-                        node_styles=self.node_styles,
-                        latent_edge_probs=np.array(posterior_var),
-                        powerline_edge_index=self.powerline_edge_index,
-                    ))
-                )
+            for stat, key in (("posterior_mean", "latent_graph_mean"), ("posterior_var", "latent_graph_var")):
+                probs = learner_stats.get(f"relation_awareness/{stat}")
+                image = None if probs is None else self._latent_graph_image(np.array(probs))
+                if image is not None:
+                    result[f"relation_awareness/{key}"] = image
 
         if algorithm.curriculum_training:
             if self.curr_level < len(algorithm.curriculum_threshold) and \

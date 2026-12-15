@@ -19,7 +19,7 @@ from grid2op.Environment import Environment
 from grid2op.Observation import BaseObservation
 from tabulate import tabulate
 
-from experiments.utils import AgentSpec, load_agent_from_spec
+from core.loading import AgentSpec, load_agent_from_spec
 from analysis.analyze_latent_graphs.Metrics import DegreeDistributionVisualizer, ClusteringCoefficientVisualizer, \
     PosteriorDistributionVisualizer, KLDivergenceVisualizer, SymmetryMetricVisualizer, BetweennessVisualizer, \
     MetricVisualizer
@@ -388,7 +388,7 @@ class PosteriorMetrics(PosteriorAnalyzer):
         sampled_graphs = []
         E, K = posterior.shape
         for _ in range(n):
-            edge_exists = np.random.random(E) < posterior[:, 0]
+            edge_exists = np.random.random(E) < posterior[:, :-1].sum(axis=-1)
             sampled_edges = self.fully_connected_edge_index[:, edge_exists]
             sampled_graphs.append(sampled_edges)
 

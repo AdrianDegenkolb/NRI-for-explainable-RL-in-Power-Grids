@@ -43,6 +43,28 @@ def fully_connected_edge_index(
     return _FC_EDGE_INDEX_CACHE[key].to(device=device)
 
 
+def fully_connected_edge_index_batched(
+    num_graphs: int,
+    num_nodes: int,
+    device: Union[str, torch.device] = "cpu",
+) -> Tensor:
+    """
+    Fully-connected edge index (no self-loops) for *num_graphs* graphs of *num_nodes* nodes each.
+
+    Same result as :func:`fully_connected_edge_index_per_batch` for equal-size graphs, without a Python loop:
+    graph g holds nodes g*N ... (g+1)*N-1, and its pairs are contiguous, in the order of
+    :func:`fully_connected_edge_index`.
+
+    :param num_graphs: Number of graphs B.
+    :param num_nodes: Nodes per graph N.
+    :param device: Target device.
+    :return: Edge index [2, B * N * (N-1)].
+    """
+    single = fully_connected_edge_index(num_nodes, device=device)  # [2, E]
+    offsets = torch.arange(num_graphs, device=device).repeat_interleave(single.shape[1]) * num_nodes
+    return single.repeat(1, num_graphs) + offsets
+
+
 def fully_connected_edge_index_per_batch(
     batch: Tensor,
     device: Union[str, torch.device] = "cpu",

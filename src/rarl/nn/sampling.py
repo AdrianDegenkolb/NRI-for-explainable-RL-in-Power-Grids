@@ -29,9 +29,10 @@ class GumbelSoftmax(nn.Module):
         self.eps = eps
         self._timings: dict[str, float] = {}
 
-    def _sample_gumbel(self, shape: torch.Size) -> Tensor:
+    def _sample_gumbel(self, shape: torch.Size, device: torch.device) -> Tensor:
+        """Standard Gumbel noise of the given shape on `device`."""
         t0 = time.perf_counter()
-        u = torch.rand(shape).float()
+        u = torch.rand(shape, device=device)
         result = -torch.log(-torch.log(u + self.eps) + self.eps)
         self._timings["gumbel_noise_ms"] = (time.perf_counter() - t0) * 1000
         return result
@@ -45,7 +46,7 @@ class GumbelSoftmax(nn.Module):
         :return: Soft (or hard) categorical samples [..., K].
         """
         t0 = time.perf_counter()
-        noise = self._sample_gumbel(logits.size()).to(device=logits.device)
+        noise = self._sample_gumbel(logits.size(), logits.device).to(dtype=logits.dtype)
         y = F.softmax((logits + noise) / self.tau, dim=-1)
 
         if hard:

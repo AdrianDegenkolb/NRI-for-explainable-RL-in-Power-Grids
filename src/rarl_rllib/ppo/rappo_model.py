@@ -14,10 +14,14 @@ from torch import nn, Tensor
 
 logger = logging.getLogger(__name__)
 
-from grid2op_env.observation_converter import NODES, EDGE_INDEX, EDGE_MASK
+from core.utils import getl
+from grid2op_env.observation_converter import NODES, EDGE_INDEX, EDGE_MASK, NODE_MASK, NODE_SUBSTATIONS
 from rarl import RAFeatureExtractor
+from rarl.nn.feature_extractor import GraphMode, GraphTransform
+from rarl.prior import resolve_node_mask
 from rarl_rllib.model import RARLModel
 from rarl_rllib.common import assert_graph_obs_space_and_get_x_dim
+from rarl_rllib.ppo.gnn_ppo_model import substation_count
 
 
 class RAActorCriticModel(TorchModelV2, RARLModel):
@@ -60,6 +64,7 @@ class RAActorCriticModel(TorchModelV2, RARLModel):
             num_layers: 3           # RAGNN depth
             dropout_prob: 0.0       # dropout (default 0)
             residual: true          # residual connections (default true)
+            readout: mean           # "mean" or "substation" (needs NODE_SUBSTATIONS in the obs)
           sampling:
             tau: 1.0                # initial Gumbel-Softmax temperature;
                                     # may also be keyed as tau_end for
@@ -72,6 +77,10 @@ class RAActorCriticModel(TorchModelV2, RARLModel):
         most recent forward pass.
     set_tau(tau: float)
         Updates the Gumbel-Softmax temperature in the underlying sampler.
+    set_graph_mode(mode)
+        "sample" (default), "round" or "soft"; see ``rarl.nn.feature_extractor.GraphMode``.
+    get_pair_mask() -> Tensor
+        Pairs of real nodes [B, E] of the most recent forward pass (NODE_MASK of padded graphs).
     """
 
     def __init__(
@@ -88,54 +97,50 @@ class RAActorCriticModel(TorchModelV2, RARLModel):
 
         cfg = kwargs  # custom_model_config is unpacked into kwargs by RLlib
 
-        enc_cfg = cfg["encoder"]
-        gnn_cfg = cfg["gnn"]
+        enc_cfg = cfg.get("encoder", {})
+        gnn_cfg = cfg.get("gnn", {})
         samp_cfg = cfg.get("sampling", {})
+        latent_space_cfg = cfg.get("latent_space", {})
 
         x_dim = assert_graph_obs_space_and_get_x_dim(obs_space)
 
         # Compute top-K budget (0 = disabled)
         sparse_cfg = cfg.get("sparsification", {})
-        top_k_mult = sparse_cfg.get("top_k_multiplier", 0)
+        top_k_mult = getl(sparse_cfg, "top_k_multiplier", 0)
         top_k_budget = 0
         if top_k_mult > 0:
-            n_powerlines = sparse_cfg.get("n_powerlines_directed", 0)
+            n_powerlines = getl(sparse_cfg, "n_powerlines_directed", 0)  # injected by _build_model_config when enabled
             if n_powerlines > 0:
-                temperature = sparse_cfg.get("temperature", 0.5)
-                top_k_budget = int(top_k_mult * (1 + temperature) * n_powerlines)
-                logger.info(
-                    "Top-K sparsification enabled: multiplier=%s temperature=%s "
-                    "n_powerlines_directed=%s → K_budget=%d",
-                    top_k_mult, temperature, n_powerlines, top_k_budget,
-                )
+                top_k_budget = int(top_k_mult * n_powerlines)
             else:
-                logger.warning(
-                    "top_k_multiplier=%s but n_powerlines_directed not set; "
-                    "sparsification disabled. Add n_lines to env config.",
-                    top_k_mult,
-                )
+                logger.warning("Unknown number of powerlines (n_powerlines_directed). Sparsification is skipped")
 
+        readout = getl(gnn_cfg, "readout", "mean")
+        n_sub = substation_count(obs_space) if readout == "substation" else None
         self.ragnn = RAFeatureExtractor(
             x_dim=x_dim,
             graph_max_degree=enc_cfg["max_degree"],
             graph_max_path_distance=enc_cfg["max_path_distance"],
-            hidden_dim_enc=enc_cfg["hidden_dim"],
-            num_layers_enc=enc_cfg["num_layers"],
-            num_attention_heads_enc=enc_cfg.get("num_attention_heads", 2),
-            num_edge_types=enc_cfg.get("num_edge_types", 2),
-            hidden_dim_gnn=gnn_cfg["hidden_dim"],
-            num_layers_gnn=gnn_cfg["num_layers"],
-            x_out_dim=gnn_cfg["out_dim"],
-            dropout_prob=gnn_cfg.get("dropout_prob", 0.0),
-            residual=gnn_cfg.get("residual", True),
-            tau=samp_cfg.get("tau_end", samp_cfg.get("tau", 1.0)),
+            hidden_dim_enc=getl(enc_cfg, "hidden_dim", 64),
+            num_layers_enc=getl(enc_cfg, "num_layers", 3),
+            num_attention_heads_enc=getl(enc_cfg, "num_attention_heads", 2),
+            num_edge_types=getl(latent_space_cfg, "num_edge_types", 2),
+            hidden_dim_gnn=getl(gnn_cfg, "hidden_dim", 64),
+            num_layers_gnn=getl(gnn_cfg, "num_layers", 3),
+            x_out_dim=getl(gnn_cfg, "out_dim", 64),
+            dropout_prob=getl(gnn_cfg, "dropout_prob", 0.0),
+            residual=getl(gnn_cfg, "residual", True),
+            tau=getl(samp_cfg, "tau", 1.0),
             top_k_budget=top_k_budget,
-            conv_type=gnn_cfg.get("conv_type", "gcn"),
-            sparsify_threshold=gnn_cfg.get("sparsify_threshold", 0.0),
-            diagnose_every=gnn_cfg.get("diagnose_every", 0),
+            conv_type=getl(gnn_cfg, "conv_type", "gcn"),
+            sparsify_threshold=getl(gnn_cfg, "sparsify_threshold", 0.0),
+            diagnose_every=getl(gnn_cfg, "diagnose_every", 0),
+            readout=readout,
+            n_sub=n_sub,
         )
 
-        gnn_out_space = Box(-np.inf, np.inf, shape=(gnn_cfg["out_dim"],), dtype=np.float32)
+        out_dim = getl(gnn_cfg, "out_dim", 64) * (n_sub if readout == "substation" else 1)
+        gnn_out_space = Box(-np.inf, np.inf, shape=(out_dim,), dtype=np.float32)
         self.mlp = FullyConnectedNetwork(
             obs_space=gnn_out_space,
             action_space=action_space,
@@ -171,11 +176,18 @@ class RAActorCriticModel(TorchModelV2, RARLModel):
         edge_index_batch += offsets.unsqueeze(0)
         self._timings["edge_prep_ms"] = (time.perf_counter() - t0) * 1000
 
+        node_mask = resolve_node_mask(input_dict["obs"].get(NODE_MASK), B, N, device).reshape(B * N)
+        node_substations = input_dict["obs"].get(NODE_SUBSTATIONS)
+        if node_substations is not None:
+            node_substations = node_substations.reshape(B * N, -1).long()
+
         # RAGNN to produce graph-level representation [B, gnn_out_dim]
         gnn_out, self.batched_p_z_given_x = self.ragnn(
             x=x,
             batch=batch,
-            powerline_edge_index=edge_index_batch.to(dtype=torch.long)
+            powerline_edge_index=edge_index_batch.to(dtype=torch.long),
+            node_mask=node_mask,
+            node_substations=node_substations,
         )
 
         # Pass GNN output through FCN (which expects input_dict format)
@@ -194,6 +206,19 @@ class RAActorCriticModel(TorchModelV2, RARLModel):
 
     def set_tau(self, tau: float):
         self.ragnn.set_tau(tau)
+
+    def set_graph_mode(self, mode: GraphMode) -> None:
+        """Select how the encoder's logits become edge weights (see ``GraphMode``)."""
+        self.ragnn.set_graph_mode(mode)
+
+    def set_graph_transform(self, transform: Optional[GraphTransform]) -> None:
+        """Replace the encoder's edge probabilities in later forward passes (see ``RAFeatureExtractor``)."""
+        self.ragnn.set_graph_transform(transform)
+
+    def get_pair_mask(self) -> Tensor:
+        """Pairs of real nodes [B, E] of the most recent forward pass."""
+        assert self.ragnn.last_pair_mask is not None, "Pair mask not computed yet."
+        return self.ragnn.last_pair_mask
 
     def value_function(self) -> Tensor:
         # RLlib expects shape [B]

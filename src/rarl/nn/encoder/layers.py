@@ -56,12 +56,14 @@ class GraphormerAttentionHead(nn.Module):
         b: Tensor,
         batch: Optional[LongTensor] = None,
         return_attn_logits: bool = False,
+        key_mask: Optional[Tensor] = None,
     ) -> Tensor:
         """
         :param x: Node features [B*N, x_dim].
         :param b: Spatial bias [B, N, N].
         :param batch: Batch vector [B*N].
-        :param return_attn_logits: Return pre-softmax attention logits [B, N, N].
+        :param return_attn_logits: Return pre-softmax attention logits [B, N, N] (key_mask not applied).
+        :param key_mask: Nodes that may be attended to [B, N]; None = all. Padded nodes are excluded.
         :return: Updated node features [B*N, dim_v] or logits [B, N, N].
         """
         BxN = x.shape[0]
@@ -78,6 +80,8 @@ class GraphormerAttentionHead(nn.Module):
         if return_attn_logits:
             return a
 
+        if key_mask is not None:
+            a = a.masked_fill(~key_mask[:, None, :], float("-inf"))
         V = self.v(x_dense)
         out = torch.matmul(torch.softmax(a, dim=-1), V)  # [B, N, dim_v]
         return out.view(B * N, -1)
@@ -91,8 +95,10 @@ class GraphormerMultiHeadAttention(nn.Module):
         ])
         self.linear = nn.Linear(num_heads * dim_v, dim_in)
 
-    def forward(self, x: Tensor, b: Tensor, batch: Optional[LongTensor] = None) -> Tensor:
-        return self.linear(torch.cat([h(x, b, batch) for h in self.heads], dim=-1))
+    def forward(self, x: Tensor, b: Tensor, batch: Optional[LongTensor] = None,
+                key_mask: Optional[Tensor] = None) -> Tensor:
+        """Concatenated heads [B*N, dim_in] for node features x [B*N, dim_in] (key_mask: see the head)."""
+        return self.linear(torch.cat([h(x, b, batch, key_mask=key_mask) for h in self.heads], dim=-1))
 
 
 class GraphormerEncoderLayer(nn.Module):
@@ -109,6 +115,8 @@ class GraphormerEncoderLayer(nn.Module):
             nn.Linear(node_dim, ff_dim), nn.GELU(), nn.Linear(ff_dim, node_dim)
         )
 
-    def forward(self, x: Tensor, b: Tensor, batch: Optional[LongTensor] = None) -> Tensor:
-        x = self.attention(self.ln1(x), b, batch) + x
+    def forward(self, x: Tensor, b: Tensor, batch: Optional[LongTensor] = None,
+                key_mask: Optional[Tensor] = None) -> Tensor:
+        """Updated node features [B*N, node_dim] (key_mask: see GraphormerAttentionHead)."""
+        x = self.attention(self.ln1(x), b, batch, key_mask) + x
         return self.ff(self.ln2(x)) + x

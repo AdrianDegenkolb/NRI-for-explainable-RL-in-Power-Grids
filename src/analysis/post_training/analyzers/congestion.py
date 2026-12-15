@@ -21,14 +21,14 @@ def _plot_congestion_grid(env, mean_fail_rho: npt.NDArray, out_dir: Path) -> Non
     from visualization import GridPlottingArgs, visualize_grid
 
     n_line = env.n_line
-    cmap = plt.colormaps["RdYlGn"]
-    rho_vmax = float(mean_fail_rho.max()) if mean_fail_rho.max() > 0 else 1.0
+    # High rho → red: use the reversed RdYlGn map (low = green, high = red)
+    cmap = plt.colormaps["RdYlGn_r"]
+    rho_vmax = max(float(mean_fail_rho.max()), 1.0)  # rho = 1 is the overload limit
 
-    # High rho → red: invert the RdYlGn map (high value = left/red side)
     line_colors = []
     for i in range(n_line):
         rho_norm = max(0.0, float(mean_fail_rho[i])) / rho_vmax
-        color = cmap(1.0 - rho_norm)
+        color = cmap(rho_norm)
         line_colors.append(plt.matplotlib.colors.rgb2hex(color[:3]))
 
     fig, ax = plt.subplots(figsize=(14, 8))

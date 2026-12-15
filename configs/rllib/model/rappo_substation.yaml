@@ -1,0 +1,28 @@
+# RAPPO ("ragnn_model" -> RAActorCriticModel) for "RAPPO on 36 Final": encoder -> latent graph -> RAGNN with the
+# per-substation readout of gcn_substation_readout.yaml (node embeddings averaged per substation and concatenated).
+# Needs an obs_space with `node_substations: true`; respects the node mask of padded graphs.
+custom_model: ragnn_model
+fcnet_hiddens: [128, 128]
+fcnet_activation: relu
+post_fcnet_hiddens: [128]
+_enable_learner_api: false
+
+encoder:
+  max_degree: 20
+  max_path_distance: 50
+  use_graphormer: true
+  hidden_dim: 64
+  num_layers: 2
+  num_attention_heads: 2
+  dropout_prob: 0.0
+
+gnn:
+  hidden_dim: 256
+  out_dim: 64  # per substation
+  num_layers: 3
+  residual: true
+  conv_type: gcn
+  dropout_prob: 0.0
+  readout: substation
+  sparsify_threshold: 0.0
+  diagnose_every: 0
