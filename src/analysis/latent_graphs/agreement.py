@@ -21,7 +21,11 @@ N_PERMUTATIONS = 1000
 
 
 def js_divergence(p: np.ndarray, q: np.ndarray) -> np.ndarray:
-    """Jensen-Shannon divergence (nats) between distributions [n, A] row by row -> [n]."""
+    """Jensen-Shannon divergence (nats) between distributions [n, A] row by row -> [n].
+
+    Computed in float64: in float32, (p + q) / 2 of a subnormal p rounds to 0 and the log diverges.
+    """
+    p, q = np.asarray(p, dtype=np.float64), np.asarray(q, dtype=np.float64)
     m = (p + q) / 2
 
     def kl(a: np.ndarray, b: np.ndarray) -> np.ndarray:

@@ -12,6 +12,9 @@ and the rollouts, for experiments/rappo36_results.ipynb. One function per table 
     ablation_survival_table survival change under graph ablations in test rollouts (4.2)
     survival_table, classify_performance   RQ1: survival over seeds vs the GNN Seniors
     hpo_importances, best_trials           HPO checks: fANOVA importance, betas of the best trials
+
+Per-seed data of the key-result figures (`analysis.latent_graphs.figures`): seed_correlations, seed_pair_frame,
+seed_mean_graphs, seed_logprob_difference, mean_graph_frame, latent_edge_probs, ablation_survival_per_seed, hpo_trials.
 """
 from __future__ import annotations
 
@@ -32,8 +35,9 @@ from analysis.latent_graphs.integrated_gradients import BASELINES, IGResult
 from analysis.latent_graphs.pipeline import AnalysisPaths, ModelRun
 from analysis.latent_graphs.recording import GraphRecord, record_graph_health, rounded_vs_sampled_agreement
 from analysis.latent_graphs.states import StateSet
-from analysis.latent_graphs.variance import (MIN_STATES, VarianceInputs, deviation_from_prior, prepare_variance,
-                                             seed_agreement, summarize, weighted_split)
+from analysis.latent_graphs.variance import (MIN_STATES, VarianceInputs, deviation_from_prior, kept_pairs,
+                                             mean_graphs, pearson, prepare_variance, seed_agreement, summarize,
+                                             weighted_split)
 from grid2op_env.observation_converter import NODE_SUBSTATIONS, NODES
 from rarl.graph import fully_connected_edge_index
 
@@ -59,7 +63,7 @@ def edge_cells(states: StateSet, edge_type: str) -> np.ndarray:
 
 
 def health_table(paths: AnalysisPaths, states: StateSet, split: str) -> pd.DataFrame:
-    """Density, discreteness and rounded-vs-sampled agreement of every relation-aware model."""
+    """Density, undecided share and rounded-vs-sampled agreement of every relation-aware model."""
     rows = []
     for kind in GRAPH_KINDS:
         for seed, rec in load_records(paths, kind, split).items():
@@ -233,6 +237,29 @@ def ablation_policy_table(paths: AnalysisPaths, split: str) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def ablation_survival_per_seed(experiment_dir: Path) -> pd.DataFrame:
+    """Test step survival of every Senior with and without each graph ablation.
+
+    Args:
+        experiment_dir: results/senior/<experiment>/substation.
+
+    Returns:
+        One row per seed and ablation with both rollouts: seed, ablation, original and ablated mean step survival
+        (%), delta (pp).
+    """
+    seniors = seed_dirs(Path(experiment_dir) / "eval", "senior_s")  # skips senior_s<seed>.claim / .jobs
+    original = survival_per_seed({s: p / "rollout" for s, p in seniors.items()}, "testenv")["mean_survival_pct"]
+    frames = []
+    for ablation in ABLATIONS:
+        ablated = survival_per_seed({s: p / f"rollout_ablation_{ablation}" for s, p in seniors.items()},
+                                    "testenv")["mean_survival_pct"]
+        both = pd.DataFrame({"original": original, "ablated": ablated}).dropna()
+        if not both.empty:
+            frames.append(both.assign(ablation=ablation, delta=both.ablated - both.original).rename_axis("seed"))
+    columns = ["seed", "ablation", "original", "ablated", "delta"]
+    return pd.concat(frames).reset_index()[columns] if frames else pd.DataFrame(columns=columns)
+
+
 def ablation_survival_table(experiment_dir: Path) -> pd.DataFrame:
     """Test step survival of every Senior with and without each graph ablation, and the classified effect.
 
@@ -243,18 +270,11 @@ def ablation_survival_table(experiment_dir: Path) -> pd.DataFrame:
         One row per ablation: seeds, original and ablated mean step survival (%), delta (pp, mean over seeds of the
         paired difference), sd of the delta, effect ("positive", "negative", "neutral").
     """
-    seniors = {int(p.name.split("_s")[-1]): p for p in sorted((Path(experiment_dir) / "eval").glob("senior_s*"))
-               if p.is_dir()}
-    original = survival_per_seed({s: p / "rollout" for s, p in seniors.items()}, "testenv")["mean_survival_pct"]
     rows = []
-    for ablation in ABLATIONS:
-        ablated = survival_per_seed({s: p / f"rollout_ablation_{ablation}" for s, p in seniors.items()},
-                                    "testenv")["mean_survival_pct"]
-        delta = (ablated - original).dropna()
-        if delta.empty:
-            continue
-        rows.append({"ablation": ablation, "seeds": len(delta), "original": original[delta.index].mean(),
-                     "ablated": ablated[delta.index].mean(), "delta_pp": delta.mean(),
+    for ablation, group in ablation_survival_per_seed(experiment_dir).groupby("ablation", sort=False):
+        delta = group.delta
+        rows.append({"ablation": ablation, "seeds": len(delta), "original": group.original.mean(),
+                     "ablated": group.ablated.mean(), "delta_pp": delta.mean(),
                      "delta_sd": delta.std(ddof=1) if len(delta) > 1 else np.nan,
                      "effect": classify_effect(delta.mean())})
     return pd.DataFrame(rows)
@@ -314,3 +334,92 @@ def best_trials(study: optuna.Study, k: int = 5, lower_bound: float = 1e-4) -> p
             row[f"{name}_near_lower_bound"] = bool(beta < 10 * lower_bound)
         rows.append(row)
     return pd.DataFrame(rows)
+
+
+def seed_correlations(paths: AnalysisPaths, states: StateSet, split: str, kind: str,
+                      edge_type: str = "latent") -> pd.DataFrame:
+    """Pearson r between the mean graphs (deviation from the prior) of every seed pair of a model kind.
+
+    Uses the same pairs as `variance_table` (at least `MIN_STATES` valid states).
+
+    Returns:
+        One row per seed pair: seed_a, seed_b, r.
+    """
+    records = load_records(paths, kind, split)
+    seeds = list(records)
+    valid = edge_cells(states, edge_type)
+    means = mean_graphs(deviation_from_prior([r.edge_probs for r in records.values()], states.prior), valid)
+    keep = kept_pairs(valid)
+    rows = [{"seed_a": seeds[a], "seed_b": seeds[b], "r": pearson(means[a, keep], means[b, keep])}
+            for a in range(len(seeds)) for b in range(a + 1, len(seeds))]
+    return pd.DataFrame(rows, columns=["seed_a", "seed_b", "r"])
+
+
+def seed_mean_graphs(paths: AnalysisPaths, states: StateSet, split: str, kind: str,
+                     edge_type: str = "latent") -> pd.DataFrame:
+    """Mean graph (deviation from the prior) of every seed over the pairs of `seed_correlations`.
+
+    Returns:
+        One column per seed ("seed <s>"), one row per kept pair.
+    """
+    records = load_records(paths, kind, split)
+    valid = edge_cells(states, edge_type)
+    means = mean_graphs(deviation_from_prior([r.edge_probs for r in records.values()], states.prior), valid)
+    return pd.DataFrame(means[:, kept_pairs(valid)].T, columns=[f"seed {s}" for s in records])
+
+
+def seed_pair_frame(paths: AnalysisPaths, states: StateSet, split: str, kind: str) -> pd.DataFrame:
+    """Per seed pair and state: graph distance on latent pairs (NaN without graphs), same top action, JS divergence.
+
+    Returns:
+        Columns: seed_a, seed_b, state, distance, same_top, js.
+    """
+    records = load_records(paths, kind, split)
+    seeds = list(records)
+    has_graphs = all(r.edge_probs is not None for r in records.values())
+    probs = [r.edge_probs for r in records.values()] if has_graphs else None
+    pairs = pair_agreements([r.policy for r in records.values()], probs, states.latent_mask if has_graphs else None)
+    frames = [pd.DataFrame({"seed_a": seeds[p.seeds[0]], "seed_b": seeds[p.seeds[1]], "state": np.arange(len(p.js)),
+                            "distance": p.distance, "same_top": p.same_top, "js": p.js}) for p in pairs]
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(
+        columns=["seed_a", "seed_b", "state", "distance", "same_top", "js"])
+
+
+def tutor_logprob(policy: np.ndarray, states: StateSet) -> np.ndarray:
+    """log π(Tutor action) per state [n] (probabilities clipped at 1e-30)."""
+    return np.log(np.clip(policy[np.arange(len(states)), states.tutor_action], 1e-30, None))
+
+
+def seed_logprob_difference(paths: AnalysisPaths, states: StateSet, split: str, kind: str) -> float:
+    """Mean |log π_s(Tutor action) - log π_t(Tutor action)| over states and seed pairs: the IG panel's reference."""
+    logp = [tutor_logprob(r.policy, states) for r in load_records(paths, kind, split).values()]
+    return float(np.mean([np.abs(logp[a] - logp[b]).mean()
+                          for a in range(len(logp)) for b in range(a + 1, len(logp))]))
+
+
+def mean_graph_frame(paths: AnalysisPaths, states: StateSet, split: str, edge_type: str = "latent") -> pd.DataFrame:
+    """Mean edge probability per pair of the Junior and the Senior of every seed (pairs with >= `MIN_STATES` states).
+
+    Returns:
+        Columns: seed, pair, junior, senior.
+    """
+    juniors, seniors = load_records(paths, "junior", split), load_records(paths, "senior", split)
+    valid = edge_cells(states, edge_type)
+    keep = np.flatnonzero(kept_pairs(valid))
+    frames = []
+    for seed in sorted(set(juniors) & set(seniors)):
+        means = mean_graphs(np.stack([juniors[seed].edge_probs, seniors[seed].edge_probs]), valid)
+        frames.append(pd.DataFrame({"seed": seed, "pair": keep, "junior": means[0, keep], "senior": means[1, keep]}))
+    return pd.concat(frames, ignore_index=True)
+
+
+def latent_edge_probs(paths: AnalysisPaths, states: StateSet, split: str, kind: str) -> np.ndarray:
+    """Edge probabilities of all latent pairs of real nodes, pooled over states and seeds of a model kind [m]."""
+    return np.concatenate([r.edge_probs[states.latent_mask] for r in load_records(paths, kind, split).values()])
+
+
+def hpo_trials(study: optuna.Study) -> pd.DataFrame:
+    """Objective value and parameters (short names, after the last ".") of every complete trial."""
+    complete = [t for t in study.get_trials(deepcopy=False) if t.state == optuna.trial.TrialState.COMPLETE]
+    return pd.DataFrame([{"number": t.number, "value": t.value,
+                          **{name.split(".")[-1]: v for name, v in t.params.items()}} for t in complete])

@@ -78,7 +78,7 @@ class TestRecording(_Base):
         self.assertEqual(rec.edge_probs.shape, self.states.prior.shape)
         self.assertEqual(rec.sampled_top.shape, (N_STATES,))
         self.assertTrue(0.0 <= rounded_vs_sampled_agreement(rec) <= 1.0)
-        self.assertEqual(set(record_graph_health(rec, self.states)), {"density", "discreteness"})
+        self.assertEqual(set(record_graph_health(rec, self.states)), {"density", "undecided_share"})
         with tempfile.TemporaryDirectory() as tmp:
             rec.save(Path(tmp) / "r.npz")
             np.testing.assert_array_equal(GraphRecord.load(Path(tmp) / "r.npz").edge_probs, rec.edge_probs)

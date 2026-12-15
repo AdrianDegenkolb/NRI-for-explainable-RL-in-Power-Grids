@@ -64,7 +64,7 @@ class TestTauSchedule(unittest.TestCase):
 
 
 class TestGraphHealth(unittest.TestCase):
-    def test_density_and_discreteness(self):
+    def test_density_and_undecided_share(self):
         # One state, 3 pairs: a line pair (q = 0.95), a latent pair (q = 0.5) and a padded pair (ignored).
         q = torch.tensor([[0.95, 0.5, 0.3]])
         posterior = torch.stack([q, 1 - q], dim=-1)
@@ -72,7 +72,7 @@ class TestGraphHealth(unittest.TestCase):
                            pair_mask=torch.tensor([[True, True, False]]))
         health = graph_health(posterior, prior)
         self.assertAlmostEqual(float(health["density"]), 0.5)
-        self.assertAlmostEqual(float(health["discreteness"]), 0.5)  # 1 of 2 real pairs undecided
+        self.assertAlmostEqual(float(health["undecided_share"]), 0.5)  # 1 of 2 real pairs undecided
 
 
 class _Samples(torch.utils.data.Dataset):
@@ -107,7 +107,7 @@ class TestRelationAwareJunior(unittest.TestCase):
         config = PretrainConfig(epochs=3, batch_size=4, patience=5, graph=regularization(anneal_epochs=1))
         _, history = train(model, self.data, self.data, config)
         self.assertEqual([row["selectable"] for row in history], [False, True, True])
-        for key in ("train_kl_line", "train_kl_latent", "tau", "val_kl_line", "val_density", "val_discreteness"):
+        for key in ("train_kl_line", "train_kl_latent", "tau", "val_kl_line", "val_density", "val_undecided_share"):
             self.assertIn(key, history[0])
         self.assertGreater(history[0]["tau"], 0.2)  # still annealing during epoch 1
         self.assertAlmostEqual(history[1]["tau"], 0.2)  # selectable epochs run at the final tau

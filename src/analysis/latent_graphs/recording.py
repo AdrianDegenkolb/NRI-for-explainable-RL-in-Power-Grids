@@ -142,7 +142,7 @@ def rounded_vs_sampled_agreement(rec: GraphRecord) -> float:
 
 
 def record_graph_health(rec: GraphRecord, states: StateSet) -> dict[str, float]:
-    """Mean density and discreteness over the states (`imitation.graph_regularization.graph_health`)."""
+    """Mean density and undecided share over the states (`imitation.graph_regularization.graph_health`)."""
     q, p = torch.as_tensor(rec.edge_probs), torch.as_tensor(states.prior)
     prior = PriorBatch(prior=torch.stack([p, 1 - p], dim=-1), line_mask=torch.as_tensor(states.line_mask),
                        pair_mask=torch.as_tensor(states.pair_mask))

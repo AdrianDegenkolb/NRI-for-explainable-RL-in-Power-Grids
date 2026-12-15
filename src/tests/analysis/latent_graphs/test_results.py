@@ -4,6 +4,8 @@ Unit tests for analysis/latent_graphs/results.py and the model discovery of pipe
 Tests are organised by class:
   - TestDiscovery
   - TestTables
+  - TestFigureData
+  - TestAblationSurvival
   - TestPerformanceAndHPO
 """
 from __future__ import annotations
@@ -71,7 +73,9 @@ class TestDiscovery(unittest.TestCase):
             self.assertEqual(names, ["junior_s0", "junior_s1", "senior_s0", "untrained_s0", "untrained_s1"])
 
 
-class TestTables(unittest.TestCase):
+class SyntheticOutputs(unittest.TestCase):
+    """Writes the synthetic analysis outputs once per test class."""
+
     @classmethod
     def setUpClass(cls):
         rng = np.random.default_rng(0)
@@ -84,6 +88,8 @@ class TestTables(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
+
+class TestTables(SyntheticOutputs):
     def test_seeds_of(self):
         self.assertEqual(results.seeds_of(self.paths, "senior", "val"), list(SEEDS))
 
@@ -113,6 +119,72 @@ class TestTables(unittest.TestCase):
         table = results.health_table(self.paths, self.states, "val")
         self.assertIsInstance(table, pd.DataFrame)
         self.assertEqual(len(table), 3 * len(SEEDS))
+
+
+class TestFigureData(SyntheticOutputs):
+    """Per-seed data of the key-result figures (reuses the synthetic outputs of TestTables)."""
+
+    def test_seed_correlations_match_variance_table(self):
+        pairs = results.seed_correlations(self.paths, self.states, "val", "senior")
+        self.assertEqual(len(pairs), 3)
+        table = results.variance_table(self.paths, self.states, "val", n_boot=2)
+        row = table[(table.model == "senior") & (table.edge_type == "latent")].iloc[0]
+        self.assertAlmostEqual(pairs.r.mean(), row.seed_r, places=5)
+        means = results.seed_mean_graphs(self.paths, self.states, "val", "senior")
+        self.assertEqual(list(means.columns), [f"seed {s}" for s in SEEDS])
+        self.assertAlmostEqual(np.corrcoef(means["seed 0"], means["seed 1"])[0, 1], pairs.r.iloc[0], places=5)
+
+    def test_seed_logprob_difference(self):
+        records = results.load_records(self.paths, "senior", "val")
+        logp = [np.log(r.policy[np.arange(N_STATES), self.states.tutor_action]) for r in records.values()]
+        expected = np.mean([np.abs(logp[0] - logp[1]).mean(), np.abs(logp[0] - logp[2]).mean(),
+                            np.abs(logp[1] - logp[2]).mean()])
+        self.assertAlmostEqual(results.seed_logprob_difference(self.paths, self.states, "val", "senior"), expected)
+
+    def test_seed_pair_frame(self):
+        frame = results.seed_pair_frame(self.paths, self.states, "val", "senior")
+        self.assertEqual(len(frame), 3 * N_STATES)
+        self.assertTrue(frame.distance.notna().all())
+        gnn = results.seed_pair_frame(self.paths, self.states, "val", "gnn")
+        self.assertTrue(gnn.distance.isna().all())
+        same, _ = results.action_agreement(results.pair_agreements(
+            [r.policy for r in results.load_records(self.paths, "gnn", "val").values()], None, None))
+        self.assertAlmostEqual(gnn.same_top.mean(), same)
+
+    def test_mean_graph_frame_and_edge_probs(self):
+        frame = results.mean_graph_frame(self.paths, self.states, "val")
+        self.assertEqual(len(frame), len(SEEDS) * (E - 3))
+        self.assertTrue(frame[["junior", "senior"]].apply(lambda c: c.between(0, 1)).all().all())
+        probs = results.latent_edge_probs(self.paths, self.states, "val", "junior")
+        self.assertEqual(len(probs), len(SEEDS) * self.states.latent_mask.sum())
+
+    def test_hpo_trials(self):
+        optuna.logging.set_verbosity(optuna.logging.WARNING)
+        study = optuna.create_study()
+        study.optimize(lambda t: t.suggest_float("a.b.beta", 1e-4, 1, log=True), n_trials=3)
+        frame = results.hpo_trials(study)
+        self.assertEqual(list(frame.columns), ["number", "value", "beta"])
+        self.assertEqual(len(frame), 3)
+
+
+class TestAblationSurvival(unittest.TestCase):
+    def test_claim_and_jobs_entries_are_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            eval_dir = Path(tmp) / "eval"
+            for seed in (0, 1):
+                for folder, steps in (("rollout", 10), ("rollout_ablation_prior", 5)):
+                    (eval_dir / f"senior_s{seed}" / folder).mkdir(parents=True)
+                    save_episodes(make_episodes([{"agent": "x", "chronic": "a", "steps_survived": steps, "max_step": 10}]),
+                                  eval_dir / f"senior_s{seed}" / folder / "episodes_testenv_000.csv")
+                (eval_dir / f"senior_s{seed}.claim").mkdir()
+                (eval_dir / f"senior_s{seed}.jobs").write_text("1")
+            per_seed = results.ablation_survival_per_seed(Path(tmp))
+            self.assertEqual(sorted(per_seed.seed), [0, 1])
+            self.assertTrue((per_seed.delta == -50.0).all())
+            table = results.ablation_survival_table(Path(tmp))
+            self.assertEqual(table.ablation.tolist(), ["prior"])
+            self.assertEqual(table.delta_pp.iloc[0], -50.0)
+            self.assertEqual(table.effect.iloc[0], "negative")
 
 
 class TestPerformanceAndHPO(unittest.TestCase):

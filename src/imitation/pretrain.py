@@ -172,7 +172,7 @@ def evaluate(model: TorchModelV2, dataset: Dataset, batch_size: int, device: tor
     rho excess of the argmax over the best valid action; invalid choices count as missing),
     invalid_rate (argmax not valid), regret_top<k> for k in TOP_K (mean `regret_top_k` over the
     states with a valid action). With `graph` (relation-aware models): kl_line, kl_latent (unweighted mean KL
-    per pair), density and discreteness (`graph_health`) of the rounded-mode forward passes.
+    per pair), density and undecided share (`graph_health`) of the rounded-mode forward passes.
     """
     eval_mode(model)
     sums: dict[str, float] = {}

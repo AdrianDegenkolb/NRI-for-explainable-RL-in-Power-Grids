@@ -97,6 +97,8 @@ class TestAgreement(unittest.TestCase):
         p = np.array([[1.0, 0.0], [0.5, 0.5]])
         np.testing.assert_allclose(js_divergence(p, p), [0.0, 0.0], atol=1e-12)
         self.assertAlmostEqual(js_divergence(p[:1], np.array([[0.0, 1.0]]))[0], np.log(2))
+        tiny = np.array([[1e-45, 1.0]], dtype=np.float32)  # subnormal: (p + q) / 2 is 0 in float32
+        self.assertTrue(np.isfinite(js_divergence(tiny, np.array([[0.0, 1.0]], dtype=np.float32))).all())
 
     def test_graph_distance_uses_cells_and_weights(self):
         P_s, P_t = np.zeros((1, 3)), np.array([[1.0, 0.5, 0.0]])

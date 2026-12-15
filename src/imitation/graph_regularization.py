@@ -29,7 +29,7 @@ from rarl.annealing import cosine_anneal
 from rarl.prior import PriorBatch, batched_prior, resolve_node_mask
 from rarl_rllib.model import RARLModel
 
-# Edge probabilities in this range count as undecided (graph health: discreteness).
+# Edge probabilities in this range count as undecided (graph health: undecided_share).
 UNDECIDED_RANGE = (0.1, 0.9)
 
 
@@ -132,12 +132,13 @@ def graph_health(posterior: Tensor, prior: PriorBatch) -> dict[str, Tensor]:
         prior: Prior of the same batch (masks).
 
     Returns:
-        Tensors [B]: `density` (mean edge probability over latent pairs) and `discreteness` (share of edge
-        probabilities in UNDECIDED_RANGE over all real pairs; low = nearly discrete graphs).
+        Tensors [B]: `density` (mean edge probability over latent pairs) and `undecided_share` (share of edge
+        probabilities in UNDECIDED_RANGE over all real pairs; low = nearly discrete graphs, so rounding them
+        changes little).
     """
     q = posterior[..., :-1].sum(dim=-1)  # existence probability [B, E]
     latent = prior.pair_mask & ~prior.line_mask
     undecided = (q >= UNDECIDED_RANGE[0]) & (q <= UNDECIDED_RANGE[1])
     density = (q * latent).sum(dim=1) / latent.sum(dim=1).clamp(min=1)
-    discreteness = (undecided & prior.pair_mask).sum(dim=1) / prior.pair_mask.sum(dim=1).clamp(min=1)
-    return {"density": density, "discreteness": discreteness.float()}
+    undecided_share = (undecided & prior.pair_mask).sum(dim=1) / prior.pair_mask.sum(dim=1).clamp(min=1)
+    return {"density": density, "undecided_share": undecided_share.float()}
